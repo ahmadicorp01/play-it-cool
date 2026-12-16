@@ -179,6 +179,9 @@ export class FirstPersonViewmodel {
     this.rightHandPivot.add(this.propSpoon);
 
     this.hideAllProps();
+    this.root.visible = false;
+    this.leftHandPivot.visible = false;
+    this.rightHandPivot.visible = false;
   }
 
   private hideAllProps(): void {
@@ -199,8 +202,6 @@ export class FirstPersonViewmodel {
 
     const isPhone = state.animState === 'phone';
     const isFan = state.animState === 'fan';
-    const isPose = state.animState === 'pose';
-    const isNod = state.animState === 'nod';
     const hasHeldProp =
       state.isEating ||
       state.heldItem === 'food_plate' ||
@@ -208,9 +209,12 @@ export class FirstPersonViewmodel {
       state.heldItem === 'zuppa_soup' ||
       state.heldItem === 'kresek_loot';
 
-    // Keep FPS view 100% clean when empty-handed and not emoting!
-    if (!hasHeldProp && !isPhone && !isFan && !isPose && !isNod) {
+    // Strictly HIDE FPS hands completely when empty-handed (no stubby floating arms!).
+    // Only show hand/prop when carrying an item or using Phone / Fan emotes.
+    if (!hasHeldProp && !isPhone && !isFan) {
       this.root.visible = false;
+      this.leftHandPivot.visible = false;
+      this.rightHandPivot.visible = false;
       return;
     }
 
@@ -339,26 +343,6 @@ export class FirstPersonViewmodel {
       rrx = 0.08 + swing;
       rry = -0.2;
       rrz = 0.06 + swing * 0.45;
-    } else if (isPose) {
-      showRight = true;
-      rx = 0.17;
-      ry = -0.12 + Math.sin(t * 4.5) * 0.016;
-      rz = -0.38;
-      rrx = 0.58;
-      rry = -0.28;
-      rrz = -0.22;
-    } else if (isNod) {
-      showLeft = true;
-      showRight = true;
-      const nod = Math.sin(t * 5.2) * 0.02;
-      lx = -0.11;
-      ly = -0.2 - nod;
-      lz = -0.4;
-      lry = 0.5;
-      rx = 0.11;
-      ry = -0.2 - nod;
-      rz = -0.4;
-      rry = -0.5;
     }
 
     this.leftHandPivot.visible = showLeft;

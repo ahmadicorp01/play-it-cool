@@ -763,12 +763,18 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       { x: 19.5, z: 0.8 },
       { x: 22.2, z: 0.8 },
       { x: 24.9, z: 0.8 },
+      // Prestige velvet stanchions framing the Zuppa Soup Emas Pedestal (North-East arc)
+      { x: 19.6, z: -13.7 },
+      { x: 21.8, z: -14.1 },
+      { x: 24.0, z: -13.7 },
     ],
     velvetRopes: [
       { from: { x: 14.9, y: 0.82, z: -8.2 }, to: { x: 17.2, y: 0.82, z: -8.2 } },
       { from: { x: 17.2, y: 0.82, z: -8.2 }, to: { x: 19.5, y: 0.82, z: -8.2 } },
       { from: { x: 19.5, y: 0.82, z: 0.8 }, to: { x: 22.2, y: 0.82, z: 0.8 } },
       { from: { x: 22.2, y: 0.82, z: 0.8 }, to: { x: 24.9, y: 0.82, z: 0.8 } },
+      { from: { x: 19.6, y: 0.82, z: -13.7 }, to: { x: 21.8, y: 0.82, z: -14.1 } },
+      { from: { x: 21.8, y: 0.82, z: -14.1 }, to: { x: 24.0, y: 0.82, z: -13.7 } },
     ],
     hedges: buildPerimeterHedges(),
     motorcycles: buildParkedMotorcycles(),

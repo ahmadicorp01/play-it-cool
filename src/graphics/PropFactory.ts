@@ -1103,8 +1103,8 @@ export function createSirupGlass(): THREE.Group {
  */
 function createKetupatOrnament(): THREE.Group {
   const ketupat = new THREE.Group();
-  const janurYellowMat = mat(0xd8db62, 0.48, 0.04);
-  const janurGreenMat = mat(0x9fb848, 0.5, 0.04);
+  const janurYellowMat = mat(0xf2e846, 0.44, 0.04);
+  const janurGreenMat = mat(0x74c636, 0.48, 0.04);
 
   // Hanging cord
   const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 8), janurGreenMat);
@@ -1145,12 +1145,12 @@ export function createGapuraJanur(): THREE.Group {
   const root = new THREE.Group();
   root.name = 'prop_gapura_janur';
 
-  const bambooMat = mat(0xd2a854, 0.48, 0.05);
-  const bambooNodeMat = mat(0x9e7731, 0.56, 0.05);
-  const janurYellowMat = mat(0xdce066, 0.46, 0.04);
-  const janurGreenMat = mat(0x93b247, 0.5, 0.04);
+  const bambooMat = mat(0xdba93c, 0.46, 0.05);
+  const bambooNodeMat = mat(0x9a6f24, 0.54, 0.05);
+  const janurYellowMat = mat(0xf4eb42, 0.42, 0.04);
+  const janurGreenMat = mat(0x6bc234, 0.46, 0.04);
   const stoneMat = mat(0xc7b38e, 0.68, 0.03);
-  const basketMat = mat(0xc0ba65, 0.56, 0.04);
+  const basketMat = mat(0xb8c94b, 0.52, 0.04);
 
   const halfSpan = 1.12;
   const pillarH = 1.56;
@@ -1274,7 +1274,7 @@ export function createGapuraJanur(): THREE.Group {
 
     const leafRib = new THREE.Mesh(
       new RoundedBoxGeometry(0.085, 0.24, 0.32, 3, 0.025),
-      i % 2 === 0 ? janurYellowMat : mat(0xcbd358, 0.46, 0.04),
+      i % 2 === 0 ? janurYellowMat : mat(0x8fd63b, 0.44, 0.04),
     );
     leafRib.position.set(ax, ay, 0);
     leafRib.rotation.z = angle - Math.PI / 2;

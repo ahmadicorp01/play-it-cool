@@ -152,8 +152,15 @@ export function batchStaticGroup(
       std.emissive && (std.emissive.r > 0.01 || std.emissive.g > 0.01 || std.emissive.b > 0.01);
 
     if (!hasMap && !isTransparent && !hasEmissive && (std.isMeshStandardMaterial || (mat as THREE.MeshBasicMaterial).isMeshBasicMaterial)) {
-      scratchColor.copy(std.color ?? new THREE.Color(0xffffff));
-      const prepared = prepareGeometryForMerge(mesh.geometry, relMatrix, scratchColor);
+      // Preserve existing vertex colors when re-batching an already-batched prop (e.g. GapuraJanur, Pelaminan)!
+      const hasBakedVertexColors = Boolean(mat.vertexColors && mesh.geometry.attributes.color);
+      const prepared = hasBakedVertexColors
+        ? prepareGeometryForMerge(mesh.geometry, relMatrix)
+        : prepareGeometryForMerge(
+            mesh.geometry,
+            relMatrix,
+            scratchColor.copy(std.color ?? new THREE.Color(0xffffff)),
+          );
       if ((std.metalness ?? 0) >= 0.42) {
         metalGeos.push(prepared);
       } else if (mat.side === THREE.DoubleSide) {

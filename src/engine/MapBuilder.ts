@@ -228,6 +228,42 @@ export class MapBuilder {
     });
     root.add(batchedDecoStatic);
 
+    // 4b. Glowing Golden Spotlight Cone descending onto the VIP Zuppa Soup Emas Pedestal!
+    if (config.furniture?.vipPedestal) {
+      const vp = config.furniture.vipPedestal;
+      const spotGroup = new THREE.Group();
+      spotGroup.position.set(vp.x, 0, vp.z);
+
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.45, 2.05, 5.2, 22, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xffe478,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      beam.position.y = 2.65;
+      spotGroup.add(beam);
+
+      const floorGlow = new THREE.Mesh(
+        new THREE.RingGeometry(1.18, 1.82, 28),
+        new THREE.MeshBasicMaterial({
+          color: 0xffd75e,
+          transparent: true,
+          opacity: 0.42,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      floorGlow.rotation.x = -Math.PI / 2;
+      floorGlow.position.y = 0.035;
+      spotGroup.add(floorGlow);
+
+      root.add(spotGroup);
+    }
+
     // 5. Build 1-DC InstancedMesh repeated venue props
     const { lampMat } = this.buildInstancedFurniture(config, collision, root);
     const bulbMat = this.buildStringLightBulbs(config, root);
@@ -779,30 +815,166 @@ export class MapBuilder {
       });
     }
 
-    // 3. Golden VIP Pedestal for Zuppa Soup Emas in Zone 4
+    // 3. Golden VIP Pedestal + Prestigious VIP Lounge Furnishings in Zone 4
     if (f.vipPedestal) {
       const vp = f.vipPedestal;
       const g = new THREE.Group();
       g.position.set(vp.x, 0, vp.z);
 
-      const plinthBase = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.12, 0.24, 12), maroonMat);
-      plinthBase.position.y = 0.12;
+      // Ornate tiered crimson & gold plinth
+      const plinthBase = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.24, 0.22, 16), maroonMat);
+      plinthBase.position.y = 0.11;
       g.add(plinthBase);
 
-      const column = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.68, 0.72, 12), whiteMat);
+      const plinthTrim = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.045, 8, 20), goldMat);
+      plinthTrim.rotation.x = Math.PI / 2;
+      plinthTrim.position.y = 0.22;
+      g.add(plinthTrim);
+
+      const column = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.7, 0.72, 16), whiteMat);
       column.position.y = 0.6;
       g.add(column);
 
-      const capGold = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.66, 0.12, 12), goldMat);
+      const midRing = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.035, 8, 18), goldMat);
+      midRing.rotation.x = Math.PI / 2;
+      midRing.position.y = 0.58;
+      g.add(midRing);
+
+      const capGold = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.68, 0.13, 16), goldMat);
       capGold.position.y = 0.96;
       g.add(capGold);
 
-      const velvetPad = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.64, 0.05, 12), maroonMat);
-      velvetPad.position.y = 1.02;
+      const velvetPad = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.66, 0.05, 16), maroonMat);
+      velvetPad.position.y = 1.025;
       g.add(velvetPad);
 
       parent.add(g);
-      collision.addCenteredBox('vip_zuppa_pedestal', vp.x, vp.z, 0.95, 0.95, 'table');
+      collision.addCenteredBox('vip_zuppa_pedestal', vp.x, vp.z, 1.05, 1.05, 'table');
+
+      // 3b. Decorative Golden Flower Pedestals ringing the VIP Lounge corners!
+      const leafMat = new THREE.MeshStandardMaterial({ color: 0x4b8f42, roughness: 0.54 });
+      const roseMat = new THREE.MeshStandardMaterial({ color: 0xf4a698, roughness: 0.45 });
+      const roseCreamMat = new THREE.MeshStandardMaterial({ color: 0xfff3d8, roughness: 0.44 });
+      const flowerPedestals: Array<[number, number]> = [
+        [14.6, -17.8],
+        [25.3, -17.8],
+        [25.3, -1.2],
+        [14.6, 8.8],
+      ];
+      flowerPedestals.forEach(([fx, fz], idx) => {
+        const fg = new THREE.Group();
+        fg.position.set(fx, 0, fz);
+
+        const base = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.14, 0.76, 2, 0.03), goldMat);
+        base.position.y = 0.07;
+        fg.add(base);
+
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 1.08, 12), whiteMat);
+        shaft.position.y = 0.68;
+        fg.add(shaft);
+
+        const topCap = new THREE.Mesh(new RoundedBoxGeometry(0.7, 0.1, 0.7, 2, 0.02), goldMat);
+        topCap.position.y = 1.26;
+        fg.add(topCap);
+
+        const urn = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.18, 0.42, 12), goldMat);
+        urn.position.y = 1.52;
+        fg.add(urn);
+
+        const foliage = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), leafMat);
+        foliage.scale.set(1.1, 0.78, 1.1);
+        foliage.position.y = 1.82;
+        fg.add(foliage);
+
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI * 2) / 6;
+          const bloom = new THREE.Mesh(
+            new THREE.SphereGeometry(0.11, 8, 8),
+            k % 2 === 0 ? roseMat : roseCreamMat,
+          );
+          bloom.position.set(Math.cos(a) * 0.26, 1.88 + (k % 2) * 0.08, Math.sin(a) * 0.26);
+          fg.add(bloom);
+        }
+        const crown = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), roseCreamMat);
+        crown.position.y = 2.1;
+        fg.add(crown);
+
+        parent.add(fg);
+        collision.addCenteredBox(`vip_flower_ped_${idx}`, fx, fz, 0.46, 0.46, 'decor');
+      });
+
+      // 3c. Plush VIP Velvet Sofa & Marble-Gold Lounge Table Set (South VIP Lounge Nook!)
+      const velvetSofaMat = new THREE.MeshStandardMaterial({ color: 0x7b1628, roughness: 0.74 });
+      const velvetCushionMat = new THREE.MeshStandardMaterial({ color: 0x992035, roughness: 0.72 });
+      const marbleTopMat = new THREE.MeshStandardMaterial({ color: 0xfaf5eb, roughness: 0.25, metalness: 0.08 });
+
+      const buildVipSofa = (x: number, z: number, rotY: number, width: number, id: string) => {
+        const sg = new THREE.Group();
+        sg.position.set(x, 0, z);
+        sg.rotation.y = rotY;
+
+        // Gold legs frame
+        const baseFrame = new THREE.Mesh(new RoundedBoxGeometry(width, 0.12, 0.86, 2, 0.02), goldMat);
+        baseFrame.position.y = 0.14;
+        sg.add(baseFrame);
+
+        // Plush seat & backrest
+        const seat = new THREE.Mesh(new RoundedBoxGeometry(width - 0.14, 0.24, 0.78, 3, 0.06), velvetCushionMat);
+        seat.position.set(0, 0.32, 0.03);
+        sg.add(seat);
+
+        const back = new THREE.Mesh(new RoundedBoxGeometry(width, 0.62, 0.24, 3, 0.07), velvetSofaMat);
+        back.position.set(0, 0.68, -0.32);
+        sg.add(back);
+
+        // Gold crest accent along top of backrest
+        const crest = new THREE.Mesh(new RoundedBoxGeometry(width * 0.72, 0.07, 0.08, 2, 0.02), goldMat);
+        crest.position.set(0, 1.0, -0.32);
+        sg.add(crest);
+
+        // Rolled side armrests
+        for (const side of [-1, 1]) {
+          const arm = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.44, 0.82, 3, 0.06), velvetSofaMat);
+          arm.position.set(side * (width * 0.5 - 0.1), 0.46, 0);
+          sg.add(arm);
+        }
+
+        parent.add(sg);
+        const halfW = Math.abs(Math.cos(rotY)) * (width * 0.5) + Math.abs(Math.sin(rotY)) * 0.48;
+        const halfD = Math.abs(Math.sin(rotY)) * (width * 0.5) + Math.abs(Math.cos(rotY)) * 0.48;
+        collision.addCenteredBox(id, x, z, halfW + 0.06, halfD + 0.06, 'sofa');
+      };
+
+      // Main 3-seater VIP Sofa facing North along South VIP wall
+      buildVipSofa(22.2, 9.0, Math.PI, 2.75, 'vip_sofa_south');
+      // Companion VIP Loveseat facing West along East VIP wall
+      buildVipSofa(25.5, 5.2, -Math.PI / 2, 2.1, 'vip_sofa_east');
+
+      // Low Marble & Gold VIP Lounge Coffee Table in front of the South VIP Sofa
+      const coffeeTable = new THREE.Group();
+      coffeeTable.position.set(22.2, 0, 7.25);
+      const ctBase = new THREE.Mesh(new RoundedBoxGeometry(1.42, 0.08, 0.72, 2, 0.02), goldMat);
+      ctBase.position.y = 0.06;
+      coffeeTable.add(ctBase);
+      for (const lx of [-0.58, 0.58]) {
+        for (const lz of [-0.26, 0.26]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 8), goldMat);
+          leg.position.set(lx, 0.26, lz);
+          coffeeTable.add(leg);
+        }
+      }
+      const ctTop = new THREE.Mesh(new RoundedBoxGeometry(1.56, 0.07, 0.82, 3, 0.025), marbleTopMat);
+      ctTop.position.y = 0.48;
+      coffeeTable.add(ctTop);
+      const ctRim = new THREE.Mesh(new RoundedBoxGeometry(1.6, 0.03, 0.86, 2, 0.01), goldMat);
+      ctRim.position.y = 0.455;
+      coffeeTable.add(ctRim);
+      // Decorative gold fruit/floral centerpiece bowl on coffee table
+      const ctBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.11, 0.12, 12), goldMat);
+      ctBowl.position.y = 0.57;
+      coffeeTable.add(ctBowl);
+      parent.add(coffeeTable);
+      collision.addCenteredBox('vip_coffee_table', 22.2, 7.25, 0.84, 0.48, 'table');
     }
 
     // 4. Richer Zone 3 Kitchen Backroom Props: Stainless Steel Wall Shelves, Catering Pots & Warm Pendant Shades!

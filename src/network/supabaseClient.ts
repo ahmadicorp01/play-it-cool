@@ -8,8 +8,8 @@ function readEnvValue(raw: string | undefined): string {
 
 /**
  * Returns true when both VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are configured
- * with valid non-placeholder values. Safely guards offline/solo execution so the app
- * never crashes when env vars are missing.
+ * (supports both modern `sb_publishable_...` keys and legacy JWT `anon` keys).
+ * Safely guards offline/solo execution so the app never crashes when env vars are missing.
  */
 export function isOnlineConfigured(): boolean {
   const url = readEnvValue(import.meta.env.VITE_SUPABASE_URL);
@@ -17,12 +17,14 @@ export function isOnlineConfigured(): boolean {
   if (!url || !key) return false;
   if (!/^https?:\/\//i.test(url)) return false;
   if (url.includes('your-project') || key.includes('your-anon-key')) return false;
+  // Accept both modern sb_publishable_ keys and legacy eyJ... anon keys
+  if (key.length < 16) return false;
   return true;
 }
 
 /**
  * Lazy singleton Supabase client configured strictly for ephemeral Realtime
- * Broadcast & Presence (zero database writes, no session persistence overhead).
+ * Broadcast & Presence (zero database writes, 15 events/sec rate limit).
  * Returns null gracefully when online env vars are not configured.
  */
 export function getSupabaseClient(): SupabaseClient | null {
@@ -42,7 +44,7 @@ export function getSupabaseClient(): SupabaseClient | null {
       },
       realtime: {
         params: {
-          eventsPerSecond: 20,
+          eventsPerSecond: 15,
         },
       },
     });

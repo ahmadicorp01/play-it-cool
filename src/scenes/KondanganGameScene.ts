@@ -133,6 +133,7 @@ export class KondanganGameScene {
   private mpHudEl: HTMLDivElement | null = null;
   private mpMimicBtnEl: HTMLButtonElement | null = null;
   private mpStatusBannerEl: HTMLDivElement | null = null;
+  private mpDangerVignetteEl: HTMLDivElement | null = null;
   private lastOfflinePracticeConfig: {
     role: MpRole;
     duration: MpMatchDurationMinutes;
@@ -2863,6 +2864,12 @@ export class KondanganGameScene {
     hud.appendChild(mpBanner);
     this.mpStatusBannerEl = mpBanner;
 
+    const mpDangerVignette = document.createElement('div');
+    mpDangerVignette.className = 'mp-danger-vignette';
+    mpDangerVignette.style.opacity = '0';
+    hud.appendChild(mpDangerVignette);
+    this.mpDangerVignetteEl = mpDangerVignette;
+
     // Floating Comic Toast Banner
     const toast = document.createElement('div');
     toast.className = 'game-toast';
@@ -3153,6 +3160,7 @@ export class KondanganGameScene {
       if (this.mpHudEl) this.mpHudEl.style.display = 'none';
       if (this.mpMimicBtnEl) this.mpMimicBtnEl.style.display = 'none';
       if (this.mpStatusBannerEl) this.mpStatusBannerEl.style.display = 'none';
+      if (this.mpDangerVignetteEl) this.mpDangerVignetteEl.style.opacity = '0';
     }
 
     if (disconnectChannel) {
@@ -3334,9 +3342,11 @@ export class KondanganGameScene {
       this.playerPos.x = resolved.x;
       this.playerPos.z = resolved.z;
     } else if (isCaught) {
-      // Keep jailed Penyusup inside Pos Satpam cage
-      this.playerPos.x = POS_SATPAM_POS.x;
-      this.playerPos.z = POS_SATPAM_POS.z;
+      // During 2-second catch grace, stay in place panicking; once grace finishes, stay inside Pos Satpam cage!
+      if (!this.mpController.isLocalInCatchGrace()) {
+        this.playerPos.x = POS_SATPAM_POS.x;
+        this.playerPos.z = POS_SATPAM_POS.z;
+      }
       this.playerVelX = 0;
       this.playerVelZ = 0;
     }
@@ -3387,11 +3397,24 @@ export class KondanganGameScene {
     // Step host/client MP controller (15 AI NPCs, 60 FPS interpolation, 10 Hz / 8 Hz sync)
     this.mpController.update(dt, this.elapsed, this.playerPos, this.playerRotY, animState, emoteType);
 
-    // Sound, Map, VFX
+    // Sound, Map, VFX + WO Danger Proximity Heartbeat & Red Edge Pulse!
     const isSprinting = isMoving && move.sprint && !isMimic;
-    this.sound.updateContinuous(dt, isMoving, isSprinting, false, 0);
+    const woDanger = this.mpController.getWoDangerIntensity();
+    const dangerHeartbeatLevel = woDanger > 0.05 ? 72 + woDanger * 28 : 0;
+    this.sound.updateContinuous(dt, isMoving, isSprinting, false, dangerHeartbeatLevel);
     this.builtMap.update(dt, this.elapsed);
     this.vfx.update(dt, this.elapsed, this.playerPos, 0, null, this.cameraController.getMode() === 'fps');
+
+    if (this.mpDangerVignetteEl) {
+      if (woDanger > 0.05 && !isCaught) {
+        const pulse = 0.65 + 0.35 * Math.sin(this.elapsed * (6.5 + woDanger * 6.0));
+        this.mpDangerVignetteEl.style.opacity = (woDanger * 0.85 * pulse).toFixed(2);
+      } else if (this.mpController.isLocalInCatchGrace()) {
+        this.mpDangerVignetteEl.style.opacity = '0.9';
+      } else {
+        this.mpDangerVignetteEl.style.opacity = '0';
+      }
+    }
 
     // Camera + Viewmodel
     const isFps = this.cameraController.getMode() === 'fps';
@@ -3629,7 +3652,7 @@ export class KondanganGameScene {
       (snap.objectives.sabotage ? 4 : 0) +
       (snap.objectives.zuppa ? 8 : 0);
 
-    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isCaught}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}`;
+    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isCaught}|${snap.isCatchGrace}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
     if (renderKey === this.mpLastHudRenderKey) return;
     this.mpLastHudRenderKey = renderKey;
 
@@ -3697,7 +3720,11 @@ export class KondanganGameScene {
     }
 
     if (this.mpStatusBannerEl) {
-      if (snap.isStunned) {
+      if (snap.isCatchGrace) {
+        this.mpStatusBannerEl.style.display = 'block';
+        this.mpStatusBannerEl.className = 'mp-status-banner tone-caught-grace';
+        this.mpStatusBannerEl.textContent = '🚨 TERTANGKAP WO! Digelandang ke Pos Satpam...';
+      } else if (snap.isStunned) {
         this.mpStatusBannerEl.style.display = 'block';
         this.mpStatusBannerEl.className = 'mp-status-banner tone-stun';
         this.mpStatusBannerEl.textContent = `😵 MAAF SALAH ORANG! Stun ${Math.ceil(snap.stunRemaining)} detik... (Sisa Peluit: ${snap.whistleCharges}/3)`;
@@ -3706,6 +3733,10 @@ export class KondanganGameScene {
         this.mpStatusBannerEl.className = 'mp-status-banner tone-jailed';
         this.mpStatusBannerEl.textContent =
           '🚨 KAMU DI POS SATPAM! Tunggu rekan Penyusup membobol kunci kurungan!';
+      } else if (snap.woDangerIntensity > 0.1) {
+        this.mpStatusBannerEl.style.display = 'block';
+        this.mpStatusBannerEl.className = 'mp-status-banner tone-danger';
+        this.mpStatusBannerEl.textContent = '⚠️ BAHAYA! STAFF WO MELIHAT KE ARAHMU — MENYAMAR / KABUR!';
       } else {
         this.mpStatusBannerEl.style.display = 'none';
       }

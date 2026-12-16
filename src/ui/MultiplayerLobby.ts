@@ -92,6 +92,7 @@ export class MultiplayerLobby {
   private copySuccess = false;
   private copyTimer: number | null = null;
   private practiceDuration: MpMatchDurationMinutes = 4;
+  private showPracticeDrawer = false;
 
   private players: MpLobbyPlayer[] = [];
   private isHost = false;
@@ -326,13 +327,16 @@ export class MultiplayerLobby {
     if (!onlineReady) {
       return `<span class="mp-status-pill offline">⚪ Offline Solo Mode (Supabase Env Belum Diisi)</span>`;
     }
+    if (this.statusTone === 'error' && this.statusText) {
+      return `<span class="mp-status-pill error">🔴 Error: ${escapeHtml(this.statusText)}</span>`;
+    }
     if (this.isConnecting) {
-      return `<span class="mp-status-pill connecting">🟡 Menghubungkan Supabase Realtime...</span>`;
+      return `<span class="mp-status-pill connecting">🟡 Connecting...</span>`;
     }
     if (this.sync.isConnected()) {
-      return `<span class="mp-status-pill online">🟢 Supabase Realtime Connected • Cross-Play Web & Android</span>`;
+      return `<span class="mp-status-pill online">🟢 Online Ready • Room ${this.sync.getRoomCode()}</span>`;
     }
-    return `<span class="mp-status-pill online">🟢 Supabase Realtime Siap • Cross-Play Web & Android</span>`;
+    return `<span class="mp-status-pill online">🟢 Online Ready</span>`;
   }
 
   private renderEntryView(onlineReady: boolean): void {
@@ -399,6 +403,39 @@ export class MultiplayerLobby {
               </div>
               <p class="mp-entry-box-desc">Masukkan 4 huruf kode room atau buka link <code>?room=KOND</code>.</p>
             </div>
+          </div>
+
+          <div class="mp-practice-secondary">
+            <button type="button" class="mp-secondary-link" data-act="toggle-practice">
+              🎮 ${this.showPracticeDrawer ? 'Tutup Mode Latihan Offline' : 'Mau latihan sendiri dulu? Buka Mode Latihan Offline (Bot)'}
+            </button>
+            ${
+              this.showPracticeDrawer
+                ? `
+              <div class="mp-practice-drawer">
+                <div class="mp-duration-row">
+                  ${([3, 4, 5] as MpMatchDurationMinutes[])
+                    .map(
+                      (m) => `
+                    <button type="button" class="tactile-btn mp-chip-btn ${this.practiceDuration === m ? 'gold' : ''}" data-practice-dur="${m}">
+                      ⏱️ ${m}m
+                    </button>
+                  `,
+                    )
+                    .join('')}
+                </div>
+                <div class="mp-practice-btns">
+                  <button type="button" class="tactile-btn mint" style="flex:1; padding:9px 12px; font-size:13.5px;" data-act="practice-penyusup">
+                    🥷 Latihan Penyusup
+                  </button>
+                  <button type="button" class="tactile-btn gold" style="flex:1; padding:9px 12px; font-size:13.5px;" data-act="practice-wo">
+                    🕶️ Latihan Staff WO
+                  </button>
+                </div>
+              </div>
+            `
+                : ''
+            }
           </div>
         `
             : `
@@ -475,6 +512,12 @@ export class MultiplayerLobby {
     this.lobbyOverlayEl.querySelector('[data-act="join-room"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
       void this.handleJoinClick();
+    });
+
+    this.lobbyOverlayEl.querySelector('[data-act="toggle-practice"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.showPracticeDrawer = !this.showPracticeDrawer;
+      this.renderLobby();
     });
 
     this.lobbyOverlayEl.querySelectorAll('[data-practice-dur]').forEach((btn) => {

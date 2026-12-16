@@ -67,6 +67,7 @@ export interface MpRemotePlayer {
   heldItemType: ItemType;
   heldMesh: THREE.Object3D | null;
   allyMarker: THREE.Mesh | null;
+  dangerSprite: THREE.Sprite | null;
   // 60 FPS Entity Interpolation state
   targetX: number;
   targetZ: number;
@@ -76,6 +77,7 @@ export interface MpRemotePlayer {
   isMimic: boolean;
   escaped: boolean;
   initialized: boolean;
+  catchGraceTimer: number;
 }
 
 export interface MpHudSnapshot {
@@ -87,8 +89,11 @@ export interface MpHudSnapshot {
   maxWhistleCharges: number;
   isMimicMode: boolean;
   isCaught: boolean;
+  isCatchGrace: boolean;
+  catchGraceRemaining: number;
   isStunned: boolean;
   stunRemaining: number;
+  woDangerIntensity: number;
   jailedCount: number;
   alivePenyusupCount: number;
   totalPenyusupCount: number;
@@ -165,6 +170,139 @@ function createCharacterForSkin(role: MpRole, skin: number, displayName: string)
   return createCharacter('guest_npc', {
     variantIndex: ((skin % 3) + 3) % 3,
     displayName,
+  });
+}
+
+function createWarningBadgeSprite(label: string, bgHex: string, borderHex: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 96);
+    ctx.fillStyle = bgHex;
+    ctx.strokeStyle = borderHex;
+    ctx.lineWidth = 8;
+    const r = 24;
+    ctx.beginPath();
+    ctx.moveTo(r + 8, 12);
+    ctx.lineTo(248 - r, 12);
+    ctx.quadraticCurveTo(248, 12, 248, 12 + r);
+    ctx.lineTo(248, 84 - r);
+    ctx.quadraticCurveTo(248, 84, 248 - r, 84);
+    ctx.lineTo(r + 8, 84);
+    ctx.quadraticCurveTo(8, 84, 8, 84 - r);
+    ctx.lineTo(8, 12 + r);
+    ctx.quadraticCurveTo(8, 12, r + 8, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fffef8';
+    ctx.font = 'bold 34px Fredoka, Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 128, 49);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.65, 0.62, 1);
+  sprite.renderOrder = 15;
+  return sprite;
+}
+
+function createWoDangerSprite(): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+    ctx.strokeStyle = '#ffd65a';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(64, 64, 48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 58px Fredoka, Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⚠️', 64, 67);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.68, 0.68, 1);
+  sprite.position.set(0, 1.92, 0);
+  sprite.visible = false;
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+interface MpObjectiveBeacon {
+  key: MpTaskId | 'escape';
+  group: THREE.Group;
+  diamond: THREE.Mesh;
+  ring: THREE.Mesh;
+  sprite: THREE.Sprite;
+}
+
+function buildObjectiveBeacons(): MpObjectiveBeacon[] {
+  const specs: Array<{
+    key: MpTaskId | 'escape';
+    x: number;
+    z: number;
+    label: string;
+    colorHex: number;
+    bgHex: string;
+  }> = [
+    { key: 'buffet', x: -10.8, z: -1.8, label: '⭐ PRASMANAN', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'tupperware', x: -24.2, z: -4.5, label: '⭐ TUPPERWARE', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'sabotage', x: -13.5, z: -1.8, label: '⭐ SABOTASE', colorHex: 0xffb732, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'zuppa', x: 21.8, z: -11.5, label: '⭐ ZUPPA EMAS', colorHex: 0xffdf4d, bgHex: 'rgba(122, 24, 38, 0.92)' },
+    { key: 'escape', x: 0, z: 12.8, label: '🚪 EXIT JANUR!', colorHex: 0x4be383, bgHex: 'rgba(20, 96, 52, 0.92)' },
+  ];
+
+  return specs.map((sp) => {
+    const group = new THREE.Group();
+    group.position.set(sp.x, 0, sp.z);
+    group.visible = false;
+
+    const diamondMat = new THREE.MeshStandardMaterial({
+      color: sp.colorHex,
+      emissive: sp.colorHex,
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+      metalness: 0.65,
+    });
+    const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), diamondMat);
+    diamond.position.y = 2.18;
+    group.add(diamond);
+
+    const ringGeo = new THREE.RingGeometry(0.88, 1.18, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: sp.colorHex,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.045;
+    group.add(ring);
+
+    const sprite = createWarningBadgeSprite(sp.label, sp.bgHex, '#ffd65a');
+    sprite.position.y = 2.82;
+    group.add(sprite);
+
+    return { key: sp.key, group, diamond, ring, sprite };
   });
 }
 
@@ -300,6 +438,9 @@ export class MultiplayerMatchController {
   private localSkin = 0;
   private localNickname = 'Tamu';
   private localIsCaught = false;
+  private localCatchGraceTimer = 0;
+  private pendingAllJailedTimer = 0;
+  private woDangerIntensity = 0;
   private localEscaped = false;
   private localMimicMode = false;
   private localStunTimer = 0;
@@ -330,6 +471,7 @@ export class MultiplayerMatchController {
   private readonly mpNpcs: MpNpcAgent[] = [];
   private readonly remotePlayers = new Map<string, MpRemotePlayer>();
   private readonly posSatpam: { group: THREE.Group; barsMat: THREE.MeshBasicMaterial; ringMesh: THREE.Mesh };
+  private readonly objectiveBeacons: MpObjectiveBeacon[];
 
   // Scratch objects (zero per-frame allocs)
   private readonly neighborsScratch: SeparationNeighbor[] = [];
@@ -348,6 +490,9 @@ export class MultiplayerMatchController {
     waitTimer: number;
     whistleCd: number;
     taskTimer: number;
+    alertState: 'patrol' | 'windup' | 'chase';
+    windupTimer: number;
+    loseSightTimer: number;
   }> = [];
 
   constructor(
@@ -372,6 +517,11 @@ export class MultiplayerMatchController {
     this.posSatpam = buildPosSatpamCage();
     this.scene.add(this.posSatpam.group);
 
+    this.objectiveBeacons = buildObjectiveBeacons();
+    for (const b of this.objectiveBeacons) {
+      this.scene.add(b.group);
+    }
+
     this.hudScratch = {
       role: 'penyusup',
       timeRemaining: 240,
@@ -381,8 +531,11 @@ export class MultiplayerMatchController {
       maxWhistleCharges: 3,
       isMimicMode: false,
       isCaught: false,
+      isCatchGrace: false,
+      catchGraceRemaining: 0,
       isStunned: false,
       stunRemaining: 0,
+      woDangerIntensity: 0,
       jailedCount: 0,
       alivePenyusupCount: 1,
       totalPenyusupCount: 1,
@@ -417,6 +570,14 @@ export class MultiplayerMatchController {
 
   public isLocalCaught(): boolean {
     return this.localIsCaught;
+  }
+
+  public isLocalInCatchGrace(): boolean {
+    return this.localCatchGraceTimer > 0.05;
+  }
+
+  public getWoDangerIntensity(): number {
+    return this.woDangerIntensity;
   }
 
   public isLocalStunned(): boolean {
@@ -487,8 +648,11 @@ export class MultiplayerMatchController {
     this.hudScratch.maxWhistleCharges = this.maxWhistleCharges;
     this.hudScratch.isMimicMode = this.localMimicMode;
     this.hudScratch.isCaught = this.localIsCaught;
+    this.hudScratch.isCatchGrace = this.localCatchGraceTimer > 0.05;
+    this.hudScratch.catchGraceRemaining = this.localCatchGraceTimer;
     this.hudScratch.isStunned = this.localStunTimer > 0.05;
     this.hudScratch.stunRemaining = this.localStunTimer;
+    this.hudScratch.woDangerIntensity = this.woDangerIntensity;
     this.hudScratch.jailedCount = jailed;
     this.hudScratch.alivePenyusupCount = Math.max(0, totalPenyusup - jailed);
     this.hudScratch.totalPenyusupCount = totalPenyusup;
@@ -619,6 +783,9 @@ export class MultiplayerMatchController {
     this.offlinePractice = false;
     this.matchEnded = false;
     this.localIsCaught = false;
+    this.localCatchGraceTimer = 0;
+    this.pendingAllJailedTimer = 0;
+    this.woDangerIntensity = 0;
     this.localEscaped = false;
     this.localMimicMode = false;
     this.localStunTimer = 0;
@@ -626,6 +793,9 @@ export class MultiplayerMatchController {
     this.remixRemaining = 0;
     this.mcEvent = null;
     this.posSatpam.group.visible = false;
+    for (const b of this.objectiveBeacons) {
+      b.group.visible = false;
+    }
     this.teardownEntities();
   }
 
@@ -671,12 +841,39 @@ export class MultiplayerMatchController {
     if (this.localWhistleCooldown > 0) {
       this.localWhistleCooldown = Math.max(0, this.localWhistleCooldown - dt);
     }
+    // 2.0s Catch Grace Feedback before smoothly moving caught Penyusup to Pos Satpam cage!
+    if (this.localCatchGraceTimer > 0) {
+      this.localCatchGraceTimer = Math.max(0, this.localCatchGraceTimer - dt);
+      if (this.localCatchGraceTimer === 0 && this.localIsCaught) {
+        this.callbacks.onLocalTeleport(POS_SATPAM_POS.x, POS_SATPAM_POS.z, 0);
+        this.callbacks.onToast(
+          '🔒 Kamu sekarang di kurungan Pos Satpam! Tunggu rekanmu membebaskanmu!',
+          'twist',
+        );
+      }
+    }
+    // Delayed all-jailed end check so players always get the 2-second "TERTANGKAP WO!" moment (never instant cut!)
+    if (this.pendingAllJailedTimer > 0) {
+      this.pendingAllJailedTimer = Math.max(0, this.pendingAllJailedTimer - dt);
+      if (this.pendingAllJailedTimer === 0) {
+        if (this.areAllPenyusupCurrentlyJailed()) {
+          this.concludeMatchAsHost('wo', 'all_penyusup_jailed');
+          return;
+        }
+      }
+    }
 
     // Track Mimic stealth seconds for "Paling Licin Menyamar" award
     if (this.localRole === 'penyusup' && !this.localIsCaught && this.localMimicMode) {
       const myStat = this.statsMap.get(this.sync.getLocalPlayerId());
       if (myStat) myStat.mimicSeconds += dt;
     }
+
+    // Animate floating bobbing 3D objective beacons (⭐ / glowing floor rings)
+    this.updateObjectiveBeacons(elapsed);
+
+    // Update WO Danger Proximity Warning (7m + looking toward player -> red pulse + heartbeat + ⚠️)
+    this.updateWoDangerProximity(localPos, elapsed);
 
     // Animate local rig
     if (this.localRig && this.localAnimator) {
@@ -814,9 +1011,10 @@ export class MultiplayerMatchController {
     this.localWhistleCooldown = 1.1;
     const fwdX = Math.sin(lookYaw);
     const fwdZ = Math.cos(lookYaw);
-    const maxRange = 3.55;
+    const playerMaxRange = 1.85;
+    const npcMaxRange = 2.15;
 
-    // 1. Check real uncaught Penyusup players first (slight priority if standing right next to NPC)
+    // 1. Check real uncaught Penyusup players first (tight 1.85m catch range for thrilling chases!)
     let bestPlayer: MpRemotePlayer | null = null;
     let bestPlayerScore = Infinity;
     for (const rp of this.remotePlayers.values()) {
@@ -824,7 +1022,7 @@ export class MultiplayerMatchController {
       const dx = rp.rig.root.position.x - localPos.x;
       const dz = rp.rig.root.position.z - localPos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > maxRange || dist < 0.05) continue;
+      if (dist > playerMaxRange || dist < 0.05) continue;
       const dot = (dx * fwdX + dz * fwdZ) / dist;
       if (dot < 0.35) continue;
       const score = dist - dot * 0.4;
@@ -842,7 +1040,7 @@ export class MultiplayerMatchController {
       const dx = npc.rig.root.position.x - localPos.x;
       const dz = npc.rig.root.position.z - localPos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > maxRange || dist < 0.05) continue;
+      if (dist > npcMaxRange || dist < 0.05) continue;
       const dot = (dx * fwdX + dz * fwdZ) / dist;
       if (dot < 0.35) continue;
       const score = dist - dot * 0.4;
@@ -1019,6 +1217,9 @@ export class MultiplayerMatchController {
   public dispose(): void {
     this.teardownEntities();
     this.scene.remove(this.posSatpam.group);
+    for (const b of this.objectiveBeacons) {
+      this.scene.remove(b.group);
+    }
   }
 
   // --- Core Simulation & Authoritative Logic ---
@@ -1195,6 +1396,14 @@ export class MultiplayerMatchController {
   private interpolateRemotePlayers(dt: number, elapsed: number): void {
     const alpha = 1 - Math.exp(-13.0 * dt);
     for (const rp of this.remotePlayers.values()) {
+      if (rp.catchGraceTimer > 0) {
+        rp.catchGraceTimer = Math.max(0, rp.catchGraceTimer - dt);
+        if (rp.catchGraceTimer === 0 && rp.isCaught) {
+          rp.targetX = POS_SATPAM_POS.x + (Math.random() - 0.5) * 0.9;
+          rp.targetZ = POS_SATPAM_POS.z + (Math.random() - 0.5) * 0.9;
+          rp.rig.root.position.set(rp.targetX, 0, rp.targetZ);
+        }
+      }
       const pos = rp.rig.root.position;
       pos.x = THREE.MathUtils.lerp(pos.x, rp.targetX, alpha);
       pos.z = THREE.MathUtils.lerp(pos.z, rp.targetZ, alpha);
@@ -1265,26 +1474,27 @@ export class MultiplayerMatchController {
       if (victimStat) victimStat.timesCaught += 1;
 
       if (pkt.targetId === localId && !this.localIsCaught) {
-        // Local Penyusup got caught -> Jailed in Pos Satpam!
+        // 2-second dramatic "TERTANGKAP WO!" feedback before moving into Pos Satpam cage!
         this.localIsCaught = true;
+        this.localCatchGraceTimer = 2.0;
         this.localMimicMode = false;
-        this.callbacks.onCameraShake(0.3, 0.45);
-        this.callbacks.onLocalTeleport(POS_SATPAM_POS.x, POS_SATPAM_POS.z, 0);
+        this.callbacks.onCameraShake(0.32, 0.5);
+        if (this.localRig) {
+          this.vfx.spawnComicPopup('🚨 TERTANGKAP WO!', 'alert', this.localRig.root.position);
+        }
         this.callbacks.onToast(
-          '🚨 PRIIIT! Kamu tertangkap Staff WO dan masuk POS SATPAM! Tunggu rekan membebaskanmu!',
+          '🚨 TERTANGKAP WO! Digelandang ke Pos Satpam...',
           'twist',
         );
       } else {
         const rp = this.remotePlayers.get(pkt.targetId);
         if (rp) {
           rp.isCaught = true;
-          rp.targetX = POS_SATPAM_POS.x + (Math.random() - 0.5) * 0.9;
-          rp.targetZ = POS_SATPAM_POS.z + (Math.random() - 0.5) * 0.9;
-          rp.rig.root.position.set(rp.targetX, 0, rp.targetZ);
-          this.emotes.spawnBubble('🚨 TERTANGKAP!', 'alert', rp.rig.root, 3.0);
+          rp.catchGraceTimer = 2.0;
+          this.emotes.spawnBubble('🚨 TERTANGKAP WO!', 'alert', rp.rig.root, 2.5);
         }
         const victimName = this.assignments[pkt.targetId]?.nickname ?? 'Penyusup';
-        this.callbacks.onToast(`🚨 PRIIIT! ${victimName} tertangkap & masuk Pos Satpam!`, 'good');
+        this.callbacks.onToast(`🚨 TERTANGKAP WO! ${victimName} digelandang ke Pos Satpam!`, 'good');
       }
 
       if (isAuthority) {
@@ -1343,18 +1553,21 @@ export class MultiplayerMatchController {
     for (const rid of pkt.rescuedIds) {
       if (rid === localId && this.localIsCaught) {
         this.localIsCaught = false;
+        this.localCatchGraceTimer = 0;
         this.callbacks.onLocalTeleport(POS_SATPAM_POS.x + 2.2, POS_SATPAM_POS.z, Math.PI);
         this.callbacks.onToast('🔓 BEBAS! Rekanmu membobol kunci Pos Satpam! Kabur!', 'good');
       } else {
         const rp = this.remotePlayers.get(rid);
         if (rp) {
           rp.isCaught = false;
+          rp.catchGraceTimer = 0;
           rp.targetX = POS_SATPAM_POS.x + 2.2;
           rp.targetZ = POS_SATPAM_POS.z;
           this.emotes.spawnBubble('🔓 BEBAS!!', 'good', rp.rig.root, 2.5);
         }
       }
     }
+    this.pendingAllJailedTimer = 0;
 
     if (pkt.rescuerId === localId) {
       this.callbacks.onToast('🔓 Pos Satpam berhasil dibobol! Rekanmu bebas!', 'good');
@@ -1379,7 +1592,7 @@ export class MultiplayerMatchController {
     }
   }
 
-  private checkAllPenyusupJailed(): void {
+  private areAllPenyusupCurrentlyJailed(): boolean {
     let totalPenyusup = 0;
     let jailedPenyusup = 0;
 
@@ -1393,10 +1606,84 @@ export class MultiplayerMatchController {
         if (rp.isCaught) jailedPenyusup++;
       }
     }
+    return totalPenyusup > 0 && jailedPenyusup >= totalPenyusup;
+  }
 
-    if (totalPenyusup > 0 && jailedPenyusup >= totalPenyusup) {
-      this.concludeMatchAsHost('wo', 'all_penyusup_jailed');
+  private checkAllPenyusupJailed(): void {
+    if (this.areAllPenyusupCurrentlyJailed() && this.pendingAllJailedTimer <= 0) {
+      // Wait 2.0s so the "TERTANGKAP WO!" feedback finishes cleanly before the MVP Awards screen!
+      this.pendingAllJailedTimer = 2.0;
     }
+  }
+
+  private updateObjectiveBeacons(elapsed: number): void {
+    const showForRole = this.localRole === 'penyusup' && !this.localIsCaught;
+    const allDone = this.areAllTasksCompleted();
+
+    for (let i = 0; i < this.objectiveBeacons.length; i++) {
+      const b = this.objectiveBeacons[i];
+      let shouldShow = false;
+      if (showForRole) {
+        if (b.key === 'escape') {
+          shouldShow = allDone;
+        } else {
+          shouldShow = !this.objectives[b.key];
+        }
+      }
+      b.group.visible = shouldShow;
+      if (!shouldShow) continue;
+
+      const bob = Math.sin(elapsed * 3.1 + i * 1.1) * 0.16;
+      b.diamond.position.y = 2.18 + bob;
+      b.diamond.rotation.y = elapsed * 2.2 + i;
+      b.sprite.position.y = 2.82 + bob * 0.8;
+      const ringPulse = 1 + Math.sin(elapsed * 3.6 + i) * 0.1;
+      b.ring.scale.setScalar(ringPulse);
+    }
+  }
+
+  private updateWoDangerProximity(localPos: THREE.Vector3, elapsed: number): void {
+    let maxDanger = 0;
+    const isActivePenyusup = this.localRole === 'penyusup' && !this.localIsCaught;
+
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role !== 'wo') continue;
+
+      let showWarn = false;
+      if (isActivePenyusup) {
+        const woPos = rp.rig.root.position;
+        const dx = localPos.x - woPos.x;
+        const dz = localPos.z - woPos.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist <= 7.0 && dist > 0.05) {
+          const woFwdX = Math.sin(rp.rig.root.rotation.y);
+          const woFwdZ = Math.cos(rp.rig.root.rotation.y);
+          const dot = (dx * woFwdX + dz * woFwdZ) / dist;
+          const lookingAtPlayer = dot >= 0.25 || dist <= 2.8;
+
+          if (
+            lookingAtPlayer &&
+            this.collision.hasLineOfSight(woPos.x, woPos.z, localPos.x, localPos.z)
+          ) {
+            showWarn = true;
+            const norm = THREE.MathUtils.clamp((7.0 - dist) / (7.0 - 1.8), 0.15, 1.0);
+            if (norm > maxDanger) maxDanger = norm;
+          }
+        }
+      }
+
+      if (rp.dangerSprite) {
+        rp.dangerSprite.visible = showWarn;
+        if (showWarn) {
+          const pulse = 0.66 + Math.sin(elapsed * 10.0) * 0.08;
+          rp.dangerSprite.scale.set(pulse, pulse, 1);
+          rp.dangerSprite.position.y = 1.92 + Math.sin(elapsed * 6.0) * 0.05;
+        }
+      }
+    }
+
+    this.woDangerIntensity = maxDanger;
   }
 
   private concludeMatchAsHost(winner: MpRole, reason: MpWinReason): void {
@@ -1450,6 +1737,9 @@ export class MultiplayerMatchController {
         waitTimer: 0.8,
         whistleCd: 4.0,
         taskTimer: 22 + Math.random() * 16,
+        alertState: 'patrol',
+        windupTimer: 0,
+        loseSightTimer: 0,
       });
     }
   }
@@ -1465,27 +1755,64 @@ export class MultiplayerMatchController {
       const wp = bot.waypoints[bot.wpIdx];
       let targetX = wp.x;
       let targetZ = wp.z;
-      let speed = bot.role === 'wo' ? 2.55 : MP_NPC_MIMIC_SPEED + 0.35;
+      let speed = bot.role === 'wo' ? 2.45 : MP_NPC_MIMIC_SPEED + 0.35;
 
-      // Practice WO chases local Penyusup if local Penyusup is NOT in Mimic mode and close!
+      // Practice WO: Fair Alert -> 1.2s Wind-up ("HEH! MENCURIGAKAN!") -> Chase -> 1.8m Catch!
       if (bot.role === 'wo' && this.localRole === 'penyusup' && !this.localIsCaught) {
-        const distToPlayer = Math.hypot(localPos.x - pos.x, localPos.z - pos.z);
-        const suspicious = !this.localMimicMode && distToPlayer < 8.0;
-        if (suspicious) {
-          targetX = localPos.x;
-          targetZ = localPos.z;
-          speed = 3.2;
-          if (distToPlayer < 2.2 && bot.whistleCd <= 0) {
-            bot.whistleCd = 5.0;
-            this.applyWhistleAction({
-              woId: bot.id,
-              hitKind: 'player',
-              targetId: this.sync.getLocalPlayerId(),
-              x: pos.x,
-              z: pos.z,
-              authoritative: true,
-            });
-            continue;
+        const dx = localPos.x - pos.x;
+        const dz = localPos.z - pos.z;
+        const distToPlayer = Math.hypot(dx, dz);
+        const hasLos =
+          distToPlayer < 10.5 &&
+          this.collision.hasLineOfSight(pos.x, pos.z, localPos.x, localPos.z);
+        const looksSuspicious = !this.localMimicMode && distToPlayer < 8.0 && hasLos;
+
+        if (bot.alertState === 'patrol') {
+          if (looksSuspicious && bot.whistleCd <= 0) {
+            bot.alertState = 'windup';
+            bot.windupTimer = 1.2;
+            bot.loseSightTimer = 0;
+            this.sound.playAlert();
+            this.emotes.spawnBubble('⚠️ HEH! MENCURIGAKAN!', 'alert', rp.rig.root, 2.2);
+            this.callbacks.onToast('⚠️ Staff WO curiga padamu! Lari atau aktifkan Jalan Santai [C]!', 'twist');
+          }
+        } else if (bot.alertState === 'windup') {
+          // Turn toward player during 1.2s reaction wind-up so player gets a fair head start!
+          bot.windupTimer -= dt;
+          rp.targetX = pos.x;
+          rp.targetZ = pos.z;
+          rp.targetRotY = Math.atan2(dx, dz);
+          rp.animState = 'whistle';
+          if (bot.windupTimer <= 0) {
+            bot.alertState = 'chase';
+          }
+          continue;
+        } else if (bot.alertState === 'chase') {
+          if (hasLos && !(this.localMimicMode && distToPlayer > 4.5)) {
+            bot.loseSightTimer = 0;
+            targetX = localPos.x;
+            targetZ = localPos.z;
+            speed = 3.35; // Exciting chase! Player can sprint (6.05 m/s) & weave through chairs!
+
+            if (distToPlayer <= 1.8 && bot.whistleCd <= 0) {
+              bot.whistleCd = 5.5;
+              bot.alertState = 'patrol';
+              this.applyWhistleAction({
+                woId: bot.id,
+                hitKind: 'player',
+                targetId: this.sync.getLocalPlayerId(),
+                x: pos.x,
+                z: pos.z,
+                authoritative: true,
+              });
+              continue;
+            }
+          } else {
+            bot.loseSightTimer += dt;
+            if (bot.loseSightTimer >= 2.2 || distToPlayer > 10.5) {
+              bot.alertState = 'patrol';
+              this.emotes.spawnBubble('❓ Lah, ke mana orang tadi?', 'cream', rp.rig.root, 2.2);
+            }
           }
         }
       }
@@ -1567,6 +1894,9 @@ export class MultiplayerMatchController {
     this.mcEventRemaining = 0;
     this.nextMcCooldown = 32;
     this.localIsCaught = false;
+    this.localCatchGraceTimer = 0;
+    this.pendingAllJailedTimer = 0;
+    this.woDangerIntensity = 0;
     this.localEscaped = false;
     this.localMimicMode = false;
     this.localStunTimer = 0;
@@ -1633,6 +1963,13 @@ export class MultiplayerMatchController {
       rig.root.add(allyMarker);
     }
 
+    // Overhead ⚠️ warning indicator on enemy Staff WO (visible to Penyusup when WO is within 7m looking toward them!)
+    let dangerSprite: THREE.Sprite | null = null;
+    if (assign.role === 'wo' && this.localRole === 'penyusup') {
+      dangerSprite = createWoDangerSprite();
+      rig.root.add(dangerSprite);
+    }
+
     return {
       id,
       nickname: assign.nickname,
@@ -1643,6 +1980,7 @@ export class MultiplayerMatchController {
       heldItemType: 'none',
       heldMesh: null,
       allyMarker,
+      dangerSprite,
       targetX: sp.x,
       targetZ: sp.z,
       targetRotY: 0,
@@ -1651,6 +1989,7 @@ export class MultiplayerMatchController {
       isMimic: false,
       escaped: false,
       initialized: false,
+      catchGraceTimer: 0,
     };
   }
 

@@ -36,6 +36,7 @@ export class GridPathfinder {
   private cols = 1;
   private rows = 1;
   private grid = new Uint8Array(1);
+  private bakedBoxes: readonly ColliderBox[] = [];
 
   // Reusable A* buffers (zero GC pressure per query!)
   private gScore = new Float32Array(1);
@@ -57,6 +58,7 @@ export class GridPathfinder {
     this.cellSize = cellSize;
     this.minX = bounds.minX;
     this.minZ = bounds.minZ;
+    this.bakedBoxes = boxes;
     this.cols = Math.max(1, Math.ceil((bounds.maxX - bounds.minX) / cellSize));
     this.rows = Math.max(1, Math.ceil((bounds.maxZ - bounds.minZ) / cellSize));
 
@@ -145,18 +147,24 @@ export class GridPathfinder {
     let gc = this.worldToCol(goalX);
     let gr = this.worldToRow(goalZ);
 
+    let startSnapped = false;
     if (!this.isCellWalkable(sc, sr)) {
-      const snapped = this.findNearestWalkableCell(sc, sr);
+      const snapped = this.findNearestWalkableCell(sc, sr, startX, startZ);
       if (!snapped) return false;
       sc = snapped.c;
       sr = snapped.r;
+      startSnapped = true;
     }
 
     if (!this.isCellWalkable(gc, gr)) {
-      const snapped = this.findNearestWalkableCell(gc, gr);
+      const snapped = this.findNearestWalkableCell(gc, gr, goalX, goalZ);
       if (!snapped) return false;
       gc = snapped.c;
       gr = snapped.r;
+    }
+
+    if (startSnapped) {
+      outPath.push({ x: this.colToWorldX(sc), z: this.rowToWorldZ(sr) });
     }
 
     // Fast path: direct clear walkability line on grid!
@@ -227,7 +235,7 @@ export class GridPathfinder {
 
     let found = false;
     let expanded = 0;
-    const maxExpansions = 4500;
+    const maxExpansions = 12000;
 
     while (heapSize > 0 && expanded < maxExpansions) {
       const cur = popHeap();
@@ -350,14 +358,17 @@ export class GridPathfinder {
   }
 
   /**
-   * Supercover grid line-of-sight test so smoothed diagonal waypoints never clip corners.
+   * True supercover grid line-of-sight test with anti-corner-cutting + static AABB check
+   * so smoothed diagonal waypoints & auto-skip NEVER clip through walls or furniture corners.
    */
   private hasGridLineOfSight(c0: number, r0: number, c1: number, r1: number): boolean {
     const dc = c1 - c0;
     const dr = r1 - r0;
-    const steps = Math.max(Math.abs(dc), Math.abs(dr)) * 2;
+    const steps = Math.max(Math.abs(dc), Math.abs(dr)) * 3;
     if (steps === 0) return this.isCellWalkable(c0, r0);
 
+    let prevC = c0;
+    let prevR = r0;
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
       const fx = c0 + dc * t;
@@ -365,6 +376,62 @@ export class GridPathfinder {
       const c = Math.round(fx);
       const r = Math.round(fz);
       if (!this.isCellWalkable(c, r)) return false;
+      // Block diagonal corner-cutting between two orthogonal blocked cells!
+      if (c !== prevC && r !== prevR) {
+        if (!this.isCellWalkable(prevC, r) || !this.isCellWalkable(c, prevR)) {
+          return false;
+        }
+      }
+      prevC = c;
+      prevR = r;
+    }
+
+    // Final exact segment check against raw static AABBs so thin walls can never be bridged
+    const wx0 = this.colToWorldX(c0);
+    const wz0 = this.rowToWorldZ(r0);
+    const wx1 = this.colToWorldX(c1);
+    const wz1 = this.rowToWorldZ(r1);
+    return this.hasDirectBoxClearance(wx0, wz0, wx1, wz1);
+  }
+
+  private hasDirectBoxClearance(x0: number, z0: number, x1: number, z1: number): boolean {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    for (let i = 0; i < this.bakedBoxes.length; i++) {
+      const b = this.bakedBoxes[i];
+      let tMin = 0;
+      let tMax = 1;
+      if (Math.abs(dx) < 1e-8) {
+        if (x0 < b.minX || x0 > b.maxX) continue;
+      } else {
+        const invD = 1 / dx;
+        let t1 = (b.minX - x0) * invD;
+        let t2 = (b.maxX - x0) * invD;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+      if (Math.abs(dz) < 1e-8) {
+        if (z0 < b.minZ || z0 > b.maxZ) continue;
+      } else {
+        const invD = 1 / dz;
+        let t1 = (b.minZ - z0) * invD;
+        let t2 = (b.maxZ - z0) * invD;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+      return false;
     }
     return true;
   }
@@ -372,7 +439,12 @@ export class GridPathfinder {
   private findNearestWalkableCell(
     col: number,
     row: number,
+    originX?: number,
+    originZ?: number,
   ): { c: number; r: number } | null {
+    const ox = originX ?? this.colToWorldX(col);
+    const oz = originZ ?? this.rowToWorldZ(row);
+    let fallback: { c: number; r: number } | null = null;
     for (let radius = 1; radius <= 7; radius++) {
       let bestC = -1;
       let bestR = -1;
@@ -383,7 +455,12 @@ export class GridPathfinder {
           const nc = col + dc;
           const nr = row + dr;
           if (this.isCellWalkable(nc, nr)) {
+            const wx = this.colToWorldX(nc);
+            const wz = this.rowToWorldZ(nr);
             const dSq = dc * dc + dr * dr;
+            if (!fallback) fallback = { c: nc, r: nr };
+            // Prefer walkable cells on the SAME side of walls (never snap through a wall!)
+            if (!this.hasDirectBoxClearance(ox, oz, wx, wz)) continue;
             if (dSq < bestDistSq) {
               bestDistSq = dSq;
               bestC = nc;
@@ -394,7 +471,7 @@ export class GridPathfinder {
       }
       if (bestC !== -1) return { c: bestC, r: bestR };
     }
-    return null;
+    return fallback;
   }
 }
 

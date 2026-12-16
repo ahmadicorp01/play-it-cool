@@ -872,8 +872,14 @@ export class KondanganGameScene {
 
   private syncNeighborsPool(): void {
     let idx = 0;
-    this.neighborsPool[idx].x = this.playerPos.x;
-    this.neighborsPool[idx].z = this.playerPos.z;
+    // Exclude carried/jailed Budi from Boids separation so the carrying WO never repels off its own shoulder!
+    if (this.soloPrisonerStatus === 'FREE') {
+      this.neighborsPool[idx].x = this.playerPos.x;
+      this.neighborsPool[idx].z = this.playerPos.z;
+    } else {
+      this.neighborsPool[idx].x = 9999;
+      this.neighborsPool[idx].z = 9999;
+    }
     idx++;
 
     const aiAgents = this.ai.getAgentPositions();

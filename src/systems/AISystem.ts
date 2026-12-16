@@ -1081,6 +1081,26 @@ export class AISystem {
             );
             if (st === 'arrived' || Math.hypot(pos.x - dropOff.x, pos.z - dropOff.z) <= 1.65) {
               carrierArrivedAtJail = true;
+            } else if (st === 'stuck') {
+              // Pull smoothly onto nearest walkable grid cell & force clean repath around walls!
+              const snapped = { x: pos.x, z: pos.z };
+              if (this.pathfinder.snapToWalkable(pos.x, pos.z, snapped)) {
+                const sdx = snapped.x - pos.x;
+                const sdz = snapped.z - pos.z;
+                const sl = Math.hypot(sdx, sdz);
+                if (sl > 0.05) {
+                  const pull = Math.min(0.45, sl);
+                  const r = this.collision.resolveCircle(
+                    pos.x + (sdx / sl) * pull,
+                    pos.z + (sdz / sl) * pull,
+                    0.38,
+                    this.colScratch,
+                  );
+                  pos.x = r.x;
+                  pos.z = r.z;
+                }
+              }
+              wo.navigator.reset();
             }
           }
         }

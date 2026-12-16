@@ -2483,10 +2483,13 @@ export class MultiplayerMatchController {
       }
     }
 
-    // Build separation neighbors pool
+    // Build separation neighbors pool (skip carried/jailed players so carrying WOs never repel off their own shoulder!)
     this.neighborsScratch.length = 0;
-    this.neighborsScratch.push({ id: this.sync.getLocalPlayerId(), x: localPos.x, z: localPos.z });
+    if (this.localPrisonerStatus === 'FREE') {
+      this.neighborsScratch.push({ id: this.sync.getLocalPlayerId(), x: localPos.x, z: localPos.z });
+    }
     for (const rp of this.remotePlayers.values()) {
+      if (rp.prisonerStatus !== 'FREE') continue;
       this.neighborsScratch.push({ id: rp.id, x: rp.rig.root.position.x, z: rp.rig.root.position.z });
     }
     for (let i = 0; i < this.mpNpcs.length; i++) {
@@ -3810,13 +3813,13 @@ export class MultiplayerMatchController {
           });
           continue;
         }
-        const prevX = pos.x;
-        const prevZ = pos.z;
-        bot.navigator.computeSteering(
+        const curX = rp.targetX;
+        const curZ = rp.targetZ;
+        const st = bot.navigator.computeSteering(
           this.pathfinder,
           bot.id,
-          pos.x,
-          pos.z,
+          curX,
+          curZ,
           dropPos.x,
           dropPos.z,
           2.25, // 75% carry speed!
@@ -3825,22 +3828,36 @@ export class MultiplayerMatchController {
           this.steerScratch,
           0.75,
         );
-        const res = this.collision.resolveCircle(
-          pos.x + this.steerScratch.x * dt,
-          pos.z + this.steerScratch.z * dt,
-          0.38,
-          this.colScratch,
-        );
-        clampOutsidePelaminan(res);
-        rp.targetX = res.x;
-        rp.targetZ = res.z;
-        rp.targetRotY = rotateNpcWithDeadzone(
-          rp.rig.root.rotation.y,
-          res.x - prevX,
-          res.z - prevZ,
-          dt,
-          8.0,
-        );
+        if (st === 'stuck') {
+          if (this.collision.getNearestWallNormal(curX, curZ, this.wallNormScratch)) {
+            const nudged = this.collision.resolveCircle(
+              curX + this.wallNormScratch.x * 0.42,
+              curZ + this.wallNormScratch.z * 0.42,
+              0.38,
+              this.colScratch,
+            );
+            rp.targetX = nudged.x;
+            rp.targetZ = nudged.z;
+          }
+          bot.navigator.reset();
+        } else {
+          const res = this.collision.resolveCircle(
+            curX + this.steerScratch.x * dt,
+            curZ + this.steerScratch.z * dt,
+            0.38,
+            this.colScratch,
+          );
+          clampOutsidePelaminan(res);
+          rp.targetX = res.x;
+          rp.targetZ = res.z;
+          rp.targetRotY = rotateNpcWithDeadzone(
+            rp.rig.root.rotation.y,
+            res.x - curX,
+            res.z - curZ,
+            dt,
+            8.0,
+          );
+        }
         rp.animState = 'carrying';
         continue;
       }

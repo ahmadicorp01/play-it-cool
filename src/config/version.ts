@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.3.0-beta';
+export const APP_VERSION = 'v1.3.1-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,20 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Perbaikan Pathfinding Gendong WO & Jarum Congkel Gembok',
+    titleEn: 'Carry-to-Jail Pathfinding & Lockpick Needle Fixes',
+    itemsId: [
+      'Perbaikan pathfinding A* Staff WO saat menggendong ke Pos Satpam: hilangkan gaya tolak Boids dari pemain di pundak WO, cegah potong sudut tembok, dan tangani recovery anti-stuck.',
+      'Perbaikan jarum jam CONGKEL GEMBOK (Tusuk Sate) agar berputar tepat di pusat lingkaran pada semua browser & ukuran layar, serta rapikan jarak judul dari tombol tutup (X).',
+    ],
+    itemsEn: [
+      'Fixed carrying Staff WO pathfinding to Pos Satpam: excluded carried/jailed player from Boids separation, enforced strict supercover corner checks, and added clean wall-stuck recovery.',
+      'Fixed CONGKEL GEMBOK lockpick needle pivot so it rotates dead-center inside the dial ring on all browsers/viewports, and improved title spacing from the close button.',
+    ],
+  },
+  {
+    version: 'v1.3.0-beta',
     date: 'Desember 2026',
     titleId: 'Pos Satpam Carry-to-Jail, Copet Kunci & Congkel Gembok',
     titleEn: 'Pos Satpam Carry-to-Jail, Silent Key Pickpocket & Solo Lockpick',

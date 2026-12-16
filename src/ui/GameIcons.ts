@@ -168,6 +168,53 @@ export const GameIcons = {
     <circle cx="17.2" cy="12" r="1.1" fill="#3B2314"/>
     <path d="M8.5 3.5c2.8-1 6-.5 8.2 1.4M15.5 20.5c-2.8 1-6 .5-8.2-1.4" stroke="#FFF8EB" stroke-width="2" stroke-linecap="round"/>
   </svg>`,
+
+  /** Struggle / MERONTA! (Wiggle free burst) */
+  struggle: `<svg ${BASE_ATTRS}>
+    <path d="M12 3.2 14 7.8l4.9-1.4-2.4 4.4 4.3 2.5-4.8 1.5 1.1 4.9-4.5-2.3-3.2 3.8-.5-5-4.9-.8 3.6-3.5-2.1-4.6 4.8 1.4L12 3.2Z" fill="#FF7A6B" stroke="#3B2314" stroke-width="2.1" stroke-linejoin="round"/>
+    <circle cx="12" cy="12" r="3.4" fill="#FFD65A" stroke="#3B2314" stroke-width="2"/>
+    <path d="M10.7 12h2.6M12 10.7v2.6" stroke="#3B2314" stroke-width="1.9" stroke-linecap="round"/>
+  </svg>`,
+
+  /** Golden Key / COPET KUNCI */
+  key: `<svg ${BASE_ATTRS}>
+    <circle cx="8.2" cy="12" r="4.6" fill="#FFD65A" stroke="#3B2314" stroke-width="2.2"/>
+    <circle cx="7.6" cy="12" r="1.5" fill="#FFF8EB" stroke="#3B2314" stroke-width="1.8"/>
+    <path d="M12.6 12h7.8M17.2 12v3.3M20.2 12v2.4" stroke="#3B2314" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12.8 10.7h6.8v2.6h-6.8z" fill="#FFD65A"/>
+  </svg>`,
+
+  /** Open Golden Padlock / BUKA GEMBOK */
+  unlock: `<svg ${BASE_ATTRS}>
+    <path d="M8.5 10.5V7.4a3.5 3.5 0 0 1 6.7-1.4" stroke="#3B2314" stroke-width="2.3" stroke-linecap="round"/>
+    <rect x="5" y="10.5" width="14" height="10" rx="2.6" fill="#63E696" stroke="#3B2314" stroke-width="2.2"/>
+    <circle cx="12" cy="14.7" r="1.5" fill="#FFD65A" stroke="#3B2314" stroke-width="1.7"/>
+    <path d="M12 16.2v2.1" stroke="#3B2314" stroke-width="2" stroke-linecap="round"/>
+  </svg>`,
+
+  /** Tusuk Sate Lockpick / CONGKEL GEMBOK */
+  lockpick: `<svg ${BASE_ATTRS}>
+    <rect x="4.5" y="10.8" width="11.5" height="9.4" rx="2.4" fill="#FFD65A" stroke="#3B2314" stroke-width="2.1"/>
+    <path d="M7.2 10.8V7.8a3.1 3.1 0 0 1 6.2 0v3" stroke="#3B2314" stroke-width="2.1" stroke-linecap="round"/>
+    <path d="m11 15.2 9.2-9.2" stroke="#3B2314" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="17.8" cy="8.4" r="1.7" fill="#FF7A6B" stroke="#3B2314" stroke-width="1.6"/>
+    <circle cx="15.2" cy="11" r="1.5" fill="#FFF8EB" stroke="#3B2314" stroke-width="1.5"/>
+  </svg>`,
+
+  /** Splash / Lempar Rescue Assist */
+  splash: `<svg ${BASE_ATTRS}>
+    <path d="M6.5 9.5h8.2l-1.2 10.2a1.5 1.5 0 0 1-1.5 1.3H9.2a1.5 1.5 0 0 1-1.5-1.3L6.5 9.5Z" fill="#FF7A6B" stroke="#3B2314" stroke-width="2.1" stroke-linejoin="round"/>
+    <path d="M5.5 9.5h10.2" stroke="#3B2314" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="M12 9.5 14.5 4M16.8 6.5c1.6-.6 3 .2 3.2 1.8M17.5 11.2c1.4.4 2.4 1.4 2.5 2.8" stroke="#74CEFF" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="18.2" cy="4.8" r="1.4" fill="#FFD65A" stroke="#3B2314" stroke-width="1.4"/>
+  </svg>`,
+
+  /** Jail Bars / Pos Satpam */
+  jail: `<svg ${BASE_ATTRS}>
+    <rect x="4" y="4" width="16" height="16" rx="2.5" fill="#FFF8EB" stroke="#3B2314" stroke-width="2.2"/>
+    <path d="M8.5 4v16M12 4v16M15.5 4v16M4 9.5h16M4 14.5h16" stroke="#3B2314" stroke-width="2"/>
+    <circle cx="12" cy="12" r="2.2" fill="#FFD65A" stroke="#3B2314" stroke-width="1.8"/>
+  </svg>`,
 } as const;
 
 export type GameIconName = keyof typeof GameIcons;

@@ -310,7 +310,8 @@ canvas {
 .menu-corner-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   pointer-events: auto;
 }
 
@@ -3696,28 +3697,30 @@ canvas {
   }
 }
 
-/* Main Menu Bottom-Left Version Pill & Changelog Modal */
+/* Main Menu Top-Left Version Pill & Changelog Modal */
 .menu-version-pill {
-  position: fixed;
-  bottom: max(14px, env(safe-area-inset-bottom));
-  left: max(16px, env(safe-area-inset-left));
-  z-index: 52;
-  padding: 6px 13px;
+  padding: 7px 14px;
   border-radius: 999px;
   font-family: var(--font-display);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
-  background: rgba(61, 33, 16, 0.84);
+  letter-spacing: 0.3px;
+  background: rgba(61, 33, 16, 0.88);
   color: #ffe26a;
   border: 2.5px solid #ffd65a;
-  box-shadow: 0 3px 0 rgba(30, 14, 5, 0.75);
+  box-shadow: 0 3px 0 rgba(30, 14, 5, 0.82);
   cursor: pointer;
   touch-action: manipulation;
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  white-space: nowrap;
   transition: transform 0.08s ease, filter 0.12s ease;
+}
+
+.mainmenu-overlay:not(.open) .menu-version-pill {
+  pointer-events: none;
 }
 
 .menu-version-pill:hover {
@@ -3871,4 +3874,421 @@ canvas {
   background: #fef3c7;
   border-color: #d97706;
   color: #78350f;
+}
+
+/* ============================================================================
+   CARRY TO JAIL, MERONTA! STRUGGLE, KEY PICKPOCKET & TUSUK SATE LOCKPICK UI
+   ============================================================================ */
+
+/* MERONTA! Wiggle Struggle Bar + Chunky Mobile Tap Button */
+.meronta-overlay {
+  position: fixed;
+  left: 50%;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 62;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  width: min(92vw, 370px);
+}
+
+.meronta-overlay.open {
+  display: flex;
+}
+
+.meronta-card {
+  width: 100%;
+  background: linear-gradient(180deg, #fffaf0 0%, #f5e2c0 100%);
+  border: 3.5px solid var(--espresso);
+  border-radius: 22px;
+  padding: 10px 14px 12px;
+  box-shadow: 0 6px 0 rgba(61, 33, 16, 0.9), 0 14px 28px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.meronta-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--espresso);
+}
+
+.meronta-pct {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #ff6b57;
+  color: #fffef9;
+  border: 2px solid var(--espresso);
+  font-size: 12.5px;
+}
+
+.meronta-track {
+  width: 100%;
+  height: 18px;
+  border-radius: 999px;
+  background: #3b2314;
+  padding: 2.5px;
+  overflow: hidden;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+}
+
+.meronta-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7a6b 0%, #ffd65a 55%, #63e696 100%);
+  transition: width 0.06s linear;
+}
+
+.meronta-tap-btn {
+  width: 100%;
+  padding: 13px 18px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #ff8970 0%, #e64536 100%);
+  color: #fffef9;
+  border: 3.5px solid var(--espresso);
+  box-shadow: 0 5px 0 var(--espresso), 0 0 18px rgba(255, 110, 88, 0.55);
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  animation: merontaPulse 0.45s ease-in-out infinite alternate;
+}
+
+.meronta-tap-btn:active,
+.meronta-tap-btn.pressed {
+  transform: translateY(3px) scale(0.96);
+  box-shadow: 0 2px 0 var(--espresso);
+}
+
+.meronta-tap-btn .game-svg-icon {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.meronta-sub {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--espresso-soft);
+}
+
+@keyframes merontaPulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.03); }
+}
+
+/* 3-Stage Tusuk Sate Timing Skill-Check Ring Overlay */
+.lockpick-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 66;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(24, 14, 7, 0.54);
+  backdrop-filter: blur(3px);
+  pointer-events: auto;
+}
+
+.lockpick-overlay.open {
+  display: flex;
+}
+
+.lockpick-card {
+  width: min(90vw, 330px);
+  background: linear-gradient(180deg, #fffbf2 0%, #f5e1bd 100%);
+  border: 4px solid var(--espresso);
+  border-radius: 26px;
+  padding: 16px 18px 18px;
+  box-shadow: 0 8px 0 rgba(61, 33, 16, 0.92), 0 18px 40px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  position: relative;
+  transition: transform 0.08s ease;
+}
+
+.lockpick-card.miss-flash {
+  background: linear-gradient(180deg, #ffe2de 0%, #ffb5a8 100%);
+  animation: lockpickShake 0.28s ease;
+}
+
+.lockpick-card.hit-flash {
+  background: linear-gradient(180deg, #e7ffef 0%, #b8f5cf 100%);
+}
+
+@keyframes lockpickShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-8px); }
+  75% { transform: translateX(8px); }
+}
+
+.lockpick-close-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2.5px solid var(--espresso);
+  background: #fffdf8;
+  color: var(--espresso);
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.lockpick-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--espresso);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 22px;
+}
+
+.lockpick-title .game-svg-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.lockpick-pins {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lockpick-pin {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--espresso);
+  background: #ead7b7;
+  color: var(--espresso-soft);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lockpick-pin.done {
+  background: #63e696;
+  color: #104926;
+  box-shadow: 0 0 10px rgba(99, 230, 150, 0.7);
+}
+
+.lockpick-dial-wrap {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lockpick-svg {
+  width: 176px;
+  height: 176px;
+  overflow: visible;
+}
+
+.lockpick-track-ring {
+  fill: none;
+  stroke: #4d2e1b;
+  stroke-width: 16;
+}
+
+.lockpick-zone-arc {
+  fill: none;
+  stroke: #4be383;
+  stroke-width: 16;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px rgba(75, 227, 131, 0.75));
+}
+
+.lockpick-needle-group {
+  transform-origin: 90px 90px;
+}
+
+.lockpick-center-icon {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: #fffaf0;
+  border: 3px solid var(--espresso);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 0 rgba(61, 33, 16, 0.5);
+}
+
+.lockpick-center-icon .game-svg-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.lockpick-hit-btn {
+  width: 100%;
+  padding: 12px 18px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #ffe168 0%, #f29d18 100%);
+  color: var(--espresso);
+  border: 3px solid var(--espresso);
+  box-shadow: 0 4px 0 var(--espresso);
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.lockpick-hit-btn:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--espresso);
+}
+
+.lockpick-hit-btn .game-svg-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.lockpick-hint {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--espresso-soft);
+  text-align: center;
+}
+
+/* WO Golden Directional Carry Beacon & Noise Ping HUD Pill */
+.wo-beacon-pill {
+  position: fixed;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 34;
+  display: none;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  border: 3px solid var(--espresso);
+  background: linear-gradient(180deg, #ffe268 0%, #f59c14 100%);
+  color: #3b1e08;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 800;
+  box-shadow: 0 4px 0 rgba(61, 33, 16, 0.9), 0 0 18px rgba(255, 214, 90, 0.75);
+  pointer-events: none;
+}
+
+.wo-beacon-pill.open {
+  display: inline-flex;
+}
+
+.wo-beacon-pill.tone-noise {
+  background: linear-gradient(180deg, #ff7a6b 0%, #d92d20 100%);
+  color: #fffef9;
+  animation: pulseUrgent 0.45s infinite alternate;
+}
+
+.wo-beacon-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--espresso);
+  color: #ffd65a;
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* Key & Buronan Badges in HUD */
+.hud-buronan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ff6b57 0%, #c82323 100%);
+  color: #fffef9;
+  border: 2.5px solid var(--espresso);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 3px 0 rgba(61, 33, 16, 0.85);
+}
+
+.hud-key-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffe268 0%, #f2a11d 100%);
+  color: #3b1e08;
+  border: 2.5px solid var(--espresso);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 3px 0 rgba(61, 33, 16, 0.85);
+}
+
+.hud-key-badge .game-svg-icon {
+  width: 15px;
+  height: 15px;
+}
+
+@media (max-height: 440px) {
+  .meronta-overlay {
+    bottom: 10px;
+    width: min(84vw, 310px);
+  }
+  .meronta-card {
+    padding: 7px 11px 9px;
+    gap: 5px;
+  }
+  .meronta-tap-btn {
+    padding: 9px 14px;
+    font-size: 15px;
+  }
+  .lockpick-card {
+    padding: 10px 14px 12px;
+    gap: 6px;
+  }
+  .lockpick-dial-wrap,
+  .lockpick-svg {
+    width: 138px;
+    height: 138px;
+  }
 }

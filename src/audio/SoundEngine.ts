@@ -915,6 +915,237 @@ export class SoundEngine {
     });
   }
 
+  /** Playful rising struggle tap thump while mashing MERONTA! */
+  public playWiggleTick(progress01: number): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    const base = 240 + Math.min(1, Math.max(0, progress01)) * 320;
+    osc.frequency.setValueAtTime(base, t);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.38, t + 0.06);
+    g.gain.setValueAtTime(0.22, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+    osc.connect(g).connect(this.sfxGain!);
+    osc.start(t);
+    osc.stop(t + 0.08);
+  }
+
+  /** Dramatic comic boing + kick whoosh when Penyusup breaks free from WO! */
+  public playBreakFree(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1800;
+    osc.frequency.setValueAtTime(190, t);
+    osc.frequency.exponentialRampToValueAtTime(760, t + 0.16);
+    osc.frequency.exponentialRampToValueAtTime(520, t + 0.28);
+    g.gain.setValueAtTime(0.26, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    osc.connect(lp).connect(g).connect(this.sfxGain!);
+    osc.start(t);
+    osc.stop(t + 0.34);
+
+    [587.33, 880, 1174.66].forEach((f, i) => {
+      const o2 = ctx.createOscillator();
+      const g2 = ctx.createGain();
+      o2.type = 'triangle';
+      o2.frequency.setValueAtTime(f, t + 0.06 + i * 0.05);
+      g2.gain.setValueAtTime(0.18, t + 0.06 + i * 0.05);
+      g2.gain.exponentialRampToValueAtTime(0.001, t + 0.22 + i * 0.05);
+      o2.connect(g2).connect(this.sfxGain!);
+      o2.start(t + 0.06 + i * 0.05);
+      o2.stop(t + 0.24 + i * 0.05);
+    });
+  }
+
+  /** Heavy Pos Satpam steel gate slam + golden padlock clunk! */
+  public playPadlockSlam(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+
+    // Low iron gate impact thud
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(135, t);
+    sub.frequency.exponentialRampToValueAtTime(34, t + 0.22);
+    sg.gain.setValueAtTime(0.42, t);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    sub.connect(sg).connect(this.sfxGain!);
+    sub.start(t);
+    sub.stop(t + 0.28);
+
+    // Metallic clank + padlock snap
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1150;
+      bp.Q.value = 4.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.32, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      src.connect(bp).connect(ng).connect(this.sfxGain!);
+      src.start(t);
+      src.stop(t + 0.2);
+    }
+
+    // Crisp padlock bolt latch
+    [820, 1240].forEach((freq, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(freq, t + 0.14 + i * 0.05);
+      g.gain.setValueAtTime(0.14, t + 0.14 + i * 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22 + i * 0.05);
+      o.connect(g).connect(this.sfxGain!);
+      o.start(t + 0.14 + i * 0.05);
+      o.stop(t + 0.24 + i * 0.05);
+    });
+  }
+
+  /** Soft cheeky key jingle played ONLY for the stealthy pickpocket player! */
+  public playKeyJingle(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const notes = [2349.3, 2793.8, 3136.0, 2637.0, 3520.0];
+    notes.forEach((f, i) => {
+      const start = t + i * 0.042;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.13, start + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+      o.connect(g).connect(this.sfxGain!);
+      o.start(start);
+      o.stop(start + 0.15);
+    });
+  }
+
+  /** Satisfying padlock click + celebratory escape unlock chime! */
+  public playPadlockOpen(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    [980, 1480, 1975.5, 2637].forEach((f, i) => {
+      const start = t + i * 0.06;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = i < 2 ? 'square' : 'triangle';
+      o.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(i < 2 ? 0.14 : 0.22, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + (i === 3 ? 0.34 : 0.12));
+      o.connect(g).connect(this.sfxGain!);
+      o.start(start);
+      o.stop(start + 0.36);
+    });
+  }
+
+  /** Crisp mechanical pin click on hitting the green sweet spot in Tusuk Sate lockpick! */
+  public playLockpickTick(stage: number): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const base = 740 + stage * 220;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(base, t);
+    o.frequency.exponentialRampToValueAtTime(base * 1.45, t + 0.08);
+    g.gain.setValueAtTime(0.24, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g).connect(this.sfxGain!);
+    o.start(t);
+    o.stop(t + 0.13);
+  }
+
+  /** Loud metallic KLANG! on missing the green arc in Tusuk Sate lockpick! */
+  public playLockpickClang(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    // Inharmonic metallic bell clang
+    [412, 683, 1147, 1790].forEach((freq, idx) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = idx % 2 === 0 ? 'sawtooth' : 'square';
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = freq;
+      bp.Q.value = 6.0;
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.92, t + 0.42);
+      g.gain.setValueAtTime(0.22 / (idx * 0.4 + 1), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.44);
+      o.connect(bp).connect(g).connect(this.sfxGain!);
+      o.start(t);
+      o.stop(t + 0.46);
+    });
+  }
+
+  /** Watery Es Sirup / Food Plate splash rescue SFX! */
+  public playSplashThrow(): void {
+    if (!this.ready() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1900, t);
+    bp.frequency.exponentialRampToValueAtTime(620, t + 0.28);
+    bp.Q.value = 1.6;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.36, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    src.connect(bp).connect(g).connect(this.sfxGain!);
+    src.start(t);
+    src.stop(t + 0.32);
+
+    const bonk = ctx.createOscillator();
+    const bg = ctx.createGain();
+    bonk.type = 'sine';
+    bonk.frequency.setValueAtTime(340, t);
+    bonk.frequency.exponentialRampToValueAtTime(110, t + 0.14);
+    bg.gain.setValueAtTime(0.24, t);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    bonk.connect(bg).connect(this.sfxGain!);
+    bonk.start(t);
+    bonk.stop(t + 0.17);
+  }
+
+  /** Metallic rattle when jailed player bangs on the Pos Satpam gate! */
+  public playGateBang(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    [0, 0.09].forEach((off) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(290 + off * 400, t + off);
+      o.frequency.exponentialRampToValueAtTime(140, t + off + 0.08);
+      g.gain.setValueAtTime(0.18, t + off);
+      g.gain.exponentialRampToValueAtTime(0.001, t + off + 0.09);
+      o.connect(g).connect(this.sfxGain!);
+      o.start(t + off);
+      o.stop(t + off + 0.1);
+    });
+  }
+
   /**
    * Warm subtle wedding reception crowd murmur ambience (filtered pink-ish noise loop).
    */

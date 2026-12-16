@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AnimationState, Vec3 } from '../types/game.types';
+import type { AnimationState, PrisonerStatus, Vec3 } from '../types/game.types';
 import { i18nStore } from '../i18n/translations';
 import {
   CharacterAnimator,
@@ -508,6 +508,9 @@ export interface AiFrameInput {
   noisePos: THREE.Vector3 | null;
   isQteActive: boolean;
   isMatchEnded: boolean;
+  playerStatus?: PrisonerStatus;
+  playerGrabImmune?: boolean;
+  posSatpamDropOff?: Vec3;
   neighbors: readonly SeparationNeighbor[];
 }
 
@@ -519,6 +522,10 @@ export interface AiFrameOutput {
   detectingWoPos: THREE.Vector3 | null;
   allAgentPositions: Array<{ id: string; pos: THREE.Vector3; isGuard: boolean }>;
   triggeredQte: boolean;
+  grabTriggeredByWoId: string | null;
+  carrierSocketWorldPos: THREE.Vector3 | null;
+  carrierYaw: number;
+  carrierArrivedAtJail: boolean;
 }
 
 interface WoGuardAgent {
@@ -528,6 +535,10 @@ interface WoGuardAgent {
   enforcerBarkCooldown: number;
   stareTimer: number;
   stareBarkCooldown: number;
+  carryState: 'none' | 'carrying' | 'stunned';
+  stunTimer: number;
+  investigateJailTimer: number;
+  postLockAwayTimer: number;
   rig: CharacterRig;
   animator: CharacterAnimator;
   navigator: NpcNavigator;
@@ -604,6 +615,7 @@ export class AISystem {
   // Reusable scratch objects (zero per-frame allocations!)
   private readonly agentPosList: Array<{ id: string; pos: THREE.Vector3; isGuard: boolean }> = [];
   private readonly detectingWoPosScratch = new THREE.Vector3();
+  private readonly carrierSocketPosScratch = new THREE.Vector3();
   private readonly steerVelScratch: Vec2Point = { x: 0, z: 0 };
   private readonly wallNormalScratch: Vec2Point = { x: 0, z: 0 };
   private readonly colScratch: CollisionResolution = { x: 0, z: 0, collided: false };
@@ -615,6 +627,10 @@ export class AISystem {
     detectingWoPos: null,
     allAgentPositions: [],
     triggeredQte: false,
+    grabTriggeredByWoId: null,
+    carrierSocketWorldPos: null,
+    carrierYaw: 0,
+    carrierArrivedAtJail: false,
   };
 
   // Active 5-second Comedy QTE state
@@ -756,6 +772,12 @@ export class AISystem {
       wo.currentWp = 1;
       wo.waitTimer = 0.4;
       wo.detecting = false;
+      wo.carryState = 'none';
+      wo.stunTimer = 0;
+      wo.investigateJailTimer = 0;
+      wo.postLockAwayTimer = 0;
+      wo.coneMesh.visible = true;
+      wo.coneRim.visible = true;
       wo.navigator.reset();
       wo.animator.setHeadLookTarget(0, 0, 0);
       wo.animator.setState('walk');
@@ -817,6 +839,139 @@ export class AISystem {
     }
   }
 
+  /**
+   * Starts the physical Carry-to-Pos-Satpam sequence in Solo Story!
+   * Picks the nearest non-stunned WO (or preferredWoId) and switches them to A* carry mode (75% speed).
+   */
+  public startCarryPlayer(playerPos: THREE.Vector3, preferredWoId?: string): string | null {
+    this.closeQteOverlay();
+
+    let chosen: WoGuardAgent | null = null;
+    if (preferredWoId) {
+      const found = this.woGuards.find((w) => w.id === preferredWoId && w.carryState === 'none');
+      if (found) chosen = found;
+    }
+    if (!chosen) {
+      let minD = Infinity;
+      for (let i = 0; i < this.woGuards.length; i++) {
+        const wo = this.woGuards[i];
+        if (wo.carryState !== 'none') continue;
+        const d = wo.rig.root.position.distanceTo(playerPos);
+        if (d < minD) {
+          minD = d;
+          chosen = wo;
+        }
+      }
+    }
+    if (!chosen) return null;
+
+    // Move WO cleanly right up to Budi if triggered by 100% suspicion at mid-range
+    const dist = chosen.rig.root.position.distanceTo(playerPos);
+    if (dist > 1.85) {
+      const dx = chosen.rig.root.position.x - playerPos.x;
+      const dz = chosen.rig.root.position.z - playerPos.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const res = this.collision.resolveCircle(
+        playerPos.x + (dx / len) * 0.75,
+        playerPos.z + (dz / len) * 0.75,
+        0.38,
+        this.colScratch,
+      );
+      chosen.rig.root.position.set(res.x, 0, res.z);
+    }
+
+    chosen.carryState = 'carrying';
+    chosen.stunTimer = 0;
+    chosen.investigateJailTimer = 0;
+    chosen.postLockAwayTimer = 0;
+    chosen.navigator.reset();
+    chosen.coneMesh.visible = false;
+    chosen.coneRim.visible = false;
+    chosen.animator.setState('carrying');
+    this.emotes.spawnBubble('🚨 SINI KAMU! KE POS SATPAM!', 'alert', chosen.rig.root, 3.0);
+    return chosen.id;
+  }
+
+  /**
+   * Called when Budi hits 100% on MERONTA! Knocks back & stuns the carrying WO for 2.5s!
+   */
+  public stunCarryingWo(playerPos: THREE.Vector3): THREE.Vector3 | null {
+    const carrier = this.woGuards.find((w) => w.carryState === 'carrying');
+    if (!carrier) return null;
+
+    carrier.carryState = 'stunned';
+    carrier.stunTimer = 2.5;
+    carrier.navigator.reset();
+    carrier.coneMesh.visible = false;
+    carrier.coneRim.visible = false;
+    carrier.animator.setState('stunned');
+
+    // Knockback slightly backward away from Budi
+    const dx = carrier.rig.root.position.x - playerPos.x;
+    const dz = carrier.rig.root.position.z - playerPos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const pushed = this.collision.resolveCircle(
+      carrier.rig.root.position.x + (dx / len) * 1.15,
+      carrier.rig.root.position.z + (dz / len) * 1.15,
+      0.38,
+      this.colScratch,
+    );
+    carrier.rig.root.position.set(pushed.x, 0, pushed.z);
+    this.emotes.spawnBubble('😵 AW! LICIN BANGET!', 'alert', carrier.rig.root, 2.8);
+    return carrier.rig.root.position.clone();
+  }
+
+  /**
+   * Called when carrying AI WO reaches Pos Satpam drop-off zone: locks prisoner inside
+   * and immediately sends the WO back to patrol inside the venue so Budi gets a real lockpick window!
+   */
+  public finishCarryLockIn(woId: string): void {
+    const wo = this.woGuards.find((w) => w.id === woId);
+    if (!wo) return;
+    wo.carryState = 'none';
+    wo.stunTimer = 0;
+    wo.investigateJailTimer = 0;
+    wo.postLockAwayTimer = 14.0;
+    wo.currentWp = 0;
+    wo.waitTimer = 0.25;
+    wo.navigator.reset();
+    wo.coneMesh.visible = true;
+    wo.coneRim.visible = true;
+    wo.animator.setState('walk');
+    this.emotes.spawnBubble('🔒 DUDUK MANIS DI POS SATPAM!', 'warn', wo.rig.root, 2.8);
+  }
+
+  /**
+   * Called when Budi misses a Tusuk Sate lockpick skill-check (loud KLANG!):
+   * draws the nearest non-stunned WO back toward Pos Satpam to check!
+   */
+  public alertNearestWoToPosSatpam(dropOffPos: Vec3): void {
+    let best: WoGuardAgent | null = null;
+    let bestD = Infinity;
+    for (let i = 0; i < this.woGuards.length; i++) {
+      const wo = this.woGuards[i];
+      if (wo.carryState !== 'none') continue;
+      const d = Math.hypot(
+        wo.rig.root.position.x - dropOffPos.x,
+        wo.rig.root.position.z - dropOffPos.z,
+      );
+      if (d < bestD) {
+        bestD = d;
+        best = wo;
+      }
+    }
+    if (!best) return;
+    best.investigateJailTimer = 9.0;
+    best.postLockAwayTimer = 0;
+    best.navigator.reset();
+    this.emotes.spawnBubble('🔊 Suara apa tuh di Pos Satpam?!', 'alert', best.rig.root, 3.0);
+  }
+
+  public getActiveCarrierId(): string | null {
+    const c = this.woGuards.find((w) => w.carryState === 'carrying');
+    return c ? c.id : null;
+  }
+
   public triggerWhistleCatch(playerPos: THREE.Vector3): THREE.Vector3 {
     this.closeQteOverlay();
 
@@ -856,24 +1011,91 @@ export class AISystem {
     }
 
     const worldDt = this.qteActive ? input.dt * 0.1 : input.dt;
-    const isSafelyHidden = input.playerHidden && !input.hideCaught;
+    const playerStatus: PrisonerStatus = input.playerStatus ?? 'FREE';
+    const isPlayerIncapacitated = playerStatus === 'CARRIED' || playerStatus === 'JAILED';
+    const isSafelyHidden = (input.playerHidden && !input.hideCaught) || isPlayerIncapacitated;
 
     let playerInCone = false;
     let enforcerSpottedBluff = false;
     let starePenaltyTriggered = false;
     let hasDetectingWo = false;
+    let grabTriggeredByWoId: string | null = null;
+    let hasActiveCarrier = false;
+    let carrierYaw = 0;
+    let carrierArrivedAtJail = false;
     const disguise = input.disguiseId ?? 'batik_tamu';
     const isSeatedSafe = Boolean(input.playerSeated && !input.playerSitCaughtMidChase);
 
-    // 1. Update 3x Staff WO Patrol, A* Chase, Vision Cones, Kepala WO Enforcer, Staring & Blackout Chaos
+    // 1. Update 3x Staff WO Patrol, A* Chase, Carry-to-Jail, Stun, Vision Cones & Blackout Chaos
     for (let i = 0; i < this.woGuards.length; i++) {
       const wo = this.woGuards[i];
       const pos = wo.rig.root.position;
       if (wo.enforcerBarkCooldown > 0) wo.enforcerBarkCooldown = Math.max(0, wo.enforcerBarkCooldown - worldDt);
       if (wo.stareBarkCooldown > 0) wo.stareBarkCooldown = Math.max(0, wo.stareBarkCooldown - worldDt);
+      if (wo.postLockAwayTimer > 0) wo.postLockAwayTimer = Math.max(0, wo.postLockAwayTimer - worldDt);
+      if (wo.investigateJailTimer > 0) wo.investigateJailTimer = Math.max(0, wo.investigateJailTimer - worldDt);
       if (wo.enforcerEyeSprite) {
         wo.enforcerEyeSprite.position.y = 1.88 + Math.sin(input.elapsed * 3.8) * 0.05;
       }
+
+      // 1a. Stunned WO (after Budi breaks free via MERONTA!)
+      if (wo.carryState === 'stunned') {
+        wo.stunTimer = Math.max(0, wo.stunTimer - worldDt);
+        wo.detecting = false;
+        wo.coneMesh.visible = false;
+        wo.coneRim.visible = false;
+        wo.animator.setHeadLookTarget(0, 0, 0);
+        wo.animator.setState('stunned');
+        wo.animator.update(worldDt);
+        if (wo.stunTimer <= 0) {
+          wo.carryState = 'none';
+          wo.coneMesh.visible = true;
+          wo.coneRim.visible = true;
+          wo.animator.setState('walk');
+        }
+        continue;
+      }
+
+      // 1b. Carrying WO: A* pathfind at 75% speed (2.25 m/s) straight to Pos Satpam drop-off!
+      if (wo.carryState === 'carrying') {
+        wo.detecting = false;
+        wo.coneMesh.visible = false;
+        wo.coneRim.visible = false;
+        wo.flashlightBeam.visible = input.isBlackoutActive;
+        const dropOff = input.posSatpamDropOff ?? { x: -15.5, y: 0, z: 13.2 };
+        const distToDrop = Math.hypot(pos.x - dropOff.x, pos.z - dropOff.z);
+        if (!input.isMatchEnded) {
+          if (distToDrop <= 1.65) {
+            carrierArrivedAtJail = true;
+          } else {
+            const st = this.steerAndMove(
+              wo.id,
+              wo.rig.root,
+              wo.navigator,
+              dropOff.x,
+              dropOff.z,
+              2.25, // 75% carry speed so Budi has a fair window to mash MERONTA!
+              worldDt,
+              input.neighbors,
+              0.38,
+            );
+            if (st === 'arrived' || Math.hypot(pos.x - dropOff.x, pos.z - dropOff.z) <= 1.65) {
+              carrierArrivedAtJail = true;
+            }
+          }
+        }
+        wo.animator.setHeadLookTarget(0, 0, 0);
+        wo.animator.setState('carrying');
+        wo.animator.update(worldDt);
+        wo.rig.root.updateMatrixWorld(true);
+        wo.rig.carrySocket.getWorldPosition(this.carrierSocketPosScratch);
+        hasActiveCarrier = true;
+        carrierYaw = wo.rig.root.rotation.y;
+        continue;
+      }
+
+      wo.coneMesh.visible = true;
+      wo.coneRim.visible = true;
 
       const baseRange = input.woHighAlert ? wo.baseConeRange + 0.8 : wo.baseConeRange;
       const coneRange = input.isBlackoutActive ? baseRange * 0.44 : baseRange;
@@ -1010,8 +1232,11 @@ export class AISystem {
             0.38,
           );
           wo.animator.setState(st === 'moving' ? 'walk' : 'panic');
-        } else if (seesPlayer && input.suspicion >= 65 && !input.playerActivelyEating) {
+        } else if (seesPlayer && input.suspicion >= 65 && !input.playerActivelyEating && !input.playerGrabImmune) {
           const chaseSpeed = input.woHighAlert ? 3.45 : 3.0;
+          if (dist <= 1.8 && input.suspicion >= 85 && !grabTriggeredByWoId) {
+            grabTriggeredByWoId = wo.id;
+          }
           if (dist > 1.05) {
             const st = this.steerAndMove(
               wo.id,
@@ -1029,6 +1254,20 @@ export class AISystem {
             this.turnSmoothly(wo.rig.root, Math.atan2(dx, dz), worldDt, 10);
             wo.animator.setState('idle');
           }
+        } else if (wo.investigateJailTimer > 0 && input.posSatpamDropOff) {
+          // Heard loud KLANG! from Tusuk Sate lockpick miss -> walk back toward Pos Satpam!
+          const st = this.steerAndMove(
+            wo.id,
+            wo.rig.root,
+            wo.navigator,
+            input.posSatpamDropOff.x,
+            input.posSatpamDropOff.z,
+            2.65,
+            worldDt,
+            input.neighbors,
+            0.38,
+          );
+          wo.animator.setState(st === 'moving' ? 'walk' : 'idle');
         } else if (seesPlayer && !input.playerActivelyEating) {
           this.turnSmoothly(wo.rig.root, Math.atan2(dx, dz), worldDt, 7);
           wo.animator.setState('idle');
@@ -1284,6 +1523,10 @@ export class AISystem {
     this.frameOut.dikaSpottedPlayer = dikaSpottedPlayer;
     this.frameOut.detectingWoPos = hasDetectingWo ? this.detectingWoPosScratch : null;
     this.frameOut.triggeredQte = triggeredQte;
+    this.frameOut.grabTriggeredByWoId = grabTriggeredByWoId;
+    this.frameOut.carrierSocketWorldPos = hasActiveCarrier ? this.carrierSocketPosScratch : null;
+    this.frameOut.carrierYaw = carrierYaw;
+    this.frameOut.carrierArrivedAtJail = carrierArrivedAtJail;
     return this.frameOut;
   }
 
@@ -1453,6 +1696,10 @@ export class AISystem {
         enforcerBarkCooldown: 0,
         stareTimer: 0,
         stareBarkCooldown: 0,
+        carryState: 'none',
+        stunTimer: 0,
+        investigateJailTimer: 0,
+        postLockAwayTimer: 0,
         rig,
         animator: new CharacterAnimator(rig, 'walk', idx * 1.1),
         navigator: new NpcNavigator(),

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { AnimationState, EmoteType, ItemType, Vec3 } from '../types/game.types';
+import type {
+  AnimationState,
+  EmoteType,
+  ItemType,
+  PrisonerStatus,
+  Vec3,
+} from '../types/game.types';
 import {
   CharacterAnimator,
   createCharacter,
@@ -7,6 +13,7 @@ import {
 } from '../graphics/CharacterFactory';
 import { createProp } from '../graphics/PropFactory';
 import type { CollisionSystem, CollisionResolution } from '../engine/CollisionSystem';
+import type { PosSatpamHandle } from '../engine/MapBuilder';
 import {
   GridPathfinder,
   NpcNavigator,
@@ -27,6 +34,9 @@ import {
   type MpDetectiveScanPacket,
   type MpEmoteBroadcastPacket,
   type MpEscapeActionPacket,
+  type MpJailActionPacket,
+  type MpLobbyPlayer,
+  type MpLockpickNoisePingPacket,
   type MpMatchDurationMinutes,
   type MpMatchEndPacket,
   type MpMatchStartPacket,
@@ -92,6 +102,16 @@ export interface MpRemotePlayer {
   targetRotY: number;
   animState: AnimationState;
   isCaught: boolean;
+  prisonerStatus: PrisonerStatus;
+  timesJailed: number;
+  carriedById: string | null;
+  carryingTargetId: string | null;
+  hasStolenKey: boolean;
+  strugglePct: number;
+  hasJailKey: boolean;
+  keyRespawnTimer: number;
+  stunUntil: number;
+  grabImmunityTimer: number;
   isMimic: boolean;
   escaped: boolean;
   initialized: boolean;
@@ -129,6 +149,14 @@ export interface MpHudSnapshot {
   isLootPocketed: boolean;
   detectiveCooldown: number;
   isCaught: boolean;
+  prisonerStatus: PrisonerStatus;
+  timesJailed: number;
+  strugglePct: number;
+  isCarryingPrisoner: boolean;
+  hasStolenKey: boolean;
+  hasJailKey: boolean;
+  isBuronan: boolean;
+  woNoisePingActive: boolean;
   isCatchGrace: boolean;
   catchGraceRemaining: number;
   isStunned: boolean;
@@ -157,8 +185,11 @@ export interface MpControllerCallbacks {
 /** Exact NPC strolling speed used by both the 15 AI NPCs and Penyusup's "Jalan Santai (NPC Mimic)" mode! */
 export const MP_NPC_MIMIC_SPEED = 1.65;
 
-/** Open courtyard position for the Pos Satpam Jail Cage right beside Gapura Janur */
-export const POS_SATPAM_POS = new THREE.Vector3(-5.8, 0, 14.6);
+/** Physical SW Pos Satpam Holding Cell coordinates (synced with KONDANGAN_MAP_CONFIG.posSatpam) */
+export const POS_SATPAM_POS = new THREE.Vector3(-18.8, 0, 13.2);
+export const POS_SATPAM_DROPOFF_POS = new THREE.Vector3(-15.5, 0, 13.2);
+export const POS_SATPAM_GATE_POS = new THREE.Vector3(-17.15, 0, 13.2);
+export const POS_SATPAM_RELEASE_POS = new THREE.Vector3(-15.45, 0, 13.2);
 
 const FIFTEEN_NPC_SPAWNS: Array<{ skin: number; x: number; z: number }> = [
   // Zone 2: Seated / Hall guests
@@ -567,116 +598,14 @@ function buildObjectiveBeacons(): MpObjectiveBeacon[] {
   });
 }
 
-function buildPosSatpamCage(): { group: THREE.Group; barsMat: THREE.MeshBasicMaterial; ringMesh: THREE.Mesh } {
-  const group = new THREE.Group();
-  group.position.copy(POS_SATPAM_POS);
-
-  // Concrete / striped floor pad
-  const padMat = new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.72 });
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 2.6), padMat);
-  pad.position.y = 0.04;
-  group.add(pad);
-
-  // Yellow-black caution rim
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xf2be38, roughness: 0.45 });
-  const rim = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.05, 2.8), rimMat);
-  rim.position.y = 0.025;
-  group.add(rim);
-
-  // 4 steel corner posts + roof frame
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.35, metalness: 0.7 });
-  const corners = [
-    [-1.2, -1.2],
-    [1.2, -1.2],
-    [-1.2, 1.2],
-    [1.2, 1.2],
-  ];
-  for (const [cx, cz] of corners) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.45, 8), steelMat);
-    post.position.set(cx, 1.24, cz);
-    group.add(post);
-  }
-
-  // Roof canopy
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2b3e5c, roughness: 0.5 });
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.14, 2.9), roofMat);
-  roof.position.y = 2.52;
-  group.add(roof);
-
-  // Translucent glowing security bars
-  const barsMat = new THREE.MeshBasicMaterial({
-    color: 0xff6b52,
-    transparent: true,
-    opacity: 0.55,
-  });
-  for (let i = -3; i <= 3; i++) {
-    const offset = i * 0.32;
-    const barN = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 2.35, 6), barsMat);
-    barN.position.set(offset, 1.22, -1.2);
-    const barS = barN.clone();
-    barS.position.set(offset, 1.22, 1.2);
-    const barW = barN.clone();
-    barW.position.set(-1.2, 1.22, offset);
-    const barE = barN.clone();
-    barE.position.set(1.2, 1.22, offset);
-    group.add(barN, barS, barW, barE);
-  }
-
-  // "POS SATPAM" crisp canvas sign board on front & back
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#1f293b';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.strokeStyle = '#ffd24d';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(8, 8, 496, 112);
-    ctx.fillStyle = '#ffd24d';
-    ctx.font = 'bold 52px Fredoka, Nunito, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('🚨 POS SATPAM', 256, 66);
-  }
-  const signTex = new THREE.CanvasTexture(canvas);
-  signTex.colorSpace = THREE.SRGBColorSpace;
-  const signMat = new THREE.MeshBasicMaterial({ map: signTex });
-  const signMesh = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.55, 0.08), signMat);
-  signMesh.position.set(0, 2.86, 1.32);
-  const signBack = signMesh.clone();
-  signBack.position.z = -1.32;
-  signBack.rotation.y = Math.PI;
-  group.add(signMesh, signBack);
-
-  // Pulsing rescue ring around cage (visible when someone is jailed!)
-  const ringGeo = new THREE.RingGeometry(1.75, 2.15, 32);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0x58e68f,
-    transparent: true,
-    opacity: 0.65,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  ringMesh.position.y = 0.05;
-  ringMesh.visible = false;
-  group.add(ringMesh);
-
-  group.visible = false;
-  return { group, barsMat, ringMesh };
-}
-
 /**
- * Manages a complete Phase 7 Asymmetric Social-Stealth Multiplayer Round ("WO vs Penyusup"):
+ * Manages a complete Asymmetric Social-Stealth Multiplayer Round ("WO vs Penyusup"):
  * - 15 identical Batik/Kebaya AI Guest NPCs simulated by the Host & interpolated at 60 FPS on clients
- * - Remote Players with 60 FPS lerp/slerp interpolation & ally markers (hidden from enemy WO!)
- * - 3D Pos Satpam Jail Cage + Rescue Mechanic
- * - Penyusup "Jalan Santai (NPC Mimic)" toggle + 4 Shared Heist Tasks + Gapura Janur Escape
- * - Staff WO 3-Charge "Peluit Penangkap" + 3s "MAAF SALAH ORANG!" Stun Penalty
- * - Host-Authoritative Round Timer, MC Events, Win Checks, and MVP Comedy Awards
- * - Also supports Offline Practice mode when Supabase env vars are not yet configured!
+ * - Physical SW Pos Satpam Holding Cell with animated Swing Gate, Padlock, Drop-Off Beacon & Cell Walkability
+ * - Stage 1: Carry-to-Jail (75% WO speed) + MERONTA! wiggle struggle + Teammate Splash Rescue Assist
+ * - Stage 2 (2+ Penyusup): Silent rear-belt key pickpocketing (ZERO alert to WO!) + 1.5s Key Jailbreak Unlock
+ * - Stage 3 (1v1 / Solo Practice): 1st capture Tusuk Sate 3-Stage Lockpick Escape + KLANG! noise ping; 2nd capture = WO win
+ * - Disconnect Safety: auto-releases carried prisoner if carrying WO disconnects!
  */
 export class MultiplayerMatchController {
   private readonly scene: THREE.Scene;
@@ -686,6 +615,7 @@ export class MultiplayerMatchController {
   private readonly vfx: VFXManager;
   private readonly sound: SoundEngine;
   private readonly sync: SupabaseStateSync;
+  private readonly posSatpam: PosSatpamHandle | null;
   private readonly callbacks: MpControllerCallbacks;
 
   private active = false;
@@ -694,11 +624,25 @@ export class MultiplayerMatchController {
   private elapsedSeconds = 0;
   private timeRemaining = 240;
 
-  // Local player MP identity
+  // Local player MP identity & Carry/Jail/Key state
   private localRole: MpRole = 'penyusup';
   private localSkin = 0;
   private localNickname = 'Tamu';
   private localIsCaught = false;
+  private localPrisonerStatus: PrisonerStatus = 'FREE';
+  private localTimesJailed = 0;
+  private localCarriedById: string | null = null;
+  private localCarryingTargetId: string | null = null;
+  private localStrugglePct = 0;
+  private localHasStolenKey = false;
+  private localHasJailKey = true;
+  private localKeyRespawnTimer = 0;
+  private localSpeedBoostTimer = 0;
+  private localGrabImmunityTimer = 0;
+  private woNoisePingTimer = 0;
+  private gateBangCooldown = 0;
+  private posSatpamGateOpen = false;
+  private posSatpamGateAutoCloseTimer = 0;
   private localCatchGraceTimer = 0;
   private pendingAllJailedTimer = 0;
   private woDangerIntensity = 0;
@@ -745,7 +689,6 @@ export class MultiplayerMatchController {
   private readonly remotePlayers = new Map<string, MpRemotePlayer>();
   private readonly evidenceClues: MpEvidenceClue[] = [];
   private readonly scanRings: Array<{ mesh: THREE.Mesh; age: number; maxAge: number }> = [];
-  private readonly posSatpam: { group: THREE.Group; barsMat: THREE.MeshBasicMaterial; ringMesh: THREE.Mesh };
   private readonly objectiveBeacons: MpObjectiveBeacon[];
 
   // Scratch objects (zero per-frame allocs)
@@ -753,6 +696,7 @@ export class MultiplayerMatchController {
   private readonly steerScratch: Vec2Point = { x: 0, z: 0 };
   private readonly wallNormScratch: Vec2Point = { x: 0, z: 0 };
   private readonly colScratch: CollisionResolution = { x: 0, z: 0, collided: false };
+  private readonly carrierSocketScratch = new THREE.Vector3();
   private readonly hudScratch: MpHudSnapshot;
 
   // Offline practice AI bots (only used in offline practice mode!)
@@ -765,9 +709,11 @@ export class MultiplayerMatchController {
     waitTimer: number;
     whistleCd: number;
     taskTimer: number;
-    alertState: 'patrol' | 'windup' | 'chase';
+    alertState: 'patrol' | 'windup' | 'chase' | 'carrying' | 'stunned';
     windupTimer: number;
     loseSightTimer: number;
+    stunTimer: number;
+    investigateJailTimer: number;
   }> = [];
 
   constructor(
@@ -778,6 +724,7 @@ export class MultiplayerMatchController {
     vfx: VFXManager,
     sound: SoundEngine,
     sync: SupabaseStateSync,
+    posSatpam: PosSatpamHandle | null,
     callbacks: MpControllerCallbacks,
   ) {
     this.scene = scene;
@@ -787,10 +734,8 @@ export class MultiplayerMatchController {
     this.vfx = vfx;
     this.sound = sound;
     this.sync = sync;
+    this.posSatpam = posSatpam;
     this.callbacks = callbacks;
-
-    this.posSatpam = buildPosSatpamCage();
-    this.scene.add(this.posSatpam.group);
 
     this.objectiveBeacons = buildObjectiveBeacons();
     for (const b of this.objectiveBeacons) {
@@ -810,6 +755,14 @@ export class MultiplayerMatchController {
       isLootPocketed: false,
       detectiveCooldown: 0,
       isCaught: false,
+      prisonerStatus: 'FREE',
+      timesJailed: 0,
+      strugglePct: 0,
+      isCarryingPrisoner: false,
+      hasStolenKey: false,
+      hasJailKey: true,
+      isBuronan: false,
+      woNoisePingActive: false,
       isCatchGrace: false,
       catchGraceRemaining: 0,
       isStunned: false,
@@ -850,7 +803,364 @@ export class MultiplayerMatchController {
   }
 
   public isLocalCaught(): boolean {
-    return this.localIsCaught;
+    return this.localPrisonerStatus !== 'FREE';
+  }
+
+  public getLocalPrisonerStatus(): PrisonerStatus {
+    return this.localPrisonerStatus;
+  }
+
+  public getLocalTimesJailed(): number {
+    return this.localTimesJailed;
+  }
+
+  public getLocalStrugglePct(): number {
+    return this.localStrugglePct;
+  }
+
+  public isLocalCarryingPrisoner(): boolean {
+    return this.localRole === 'wo' && this.localCarryingTargetId !== null;
+  }
+
+  public getLocalHasStolenKey(): boolean {
+    return this.localHasStolenKey;
+  }
+
+  public getLocalHasJailKey(): boolean {
+    return this.localHasJailKey;
+  }
+
+  public getLocalSpeedMultiplier(): number {
+    if (this.localRole === 'wo' && this.localCarryingTargetId !== null) {
+      return 0.75; // 75% WO movement speed while carrying a prisoner!
+    }
+    if (this.localSpeedBoostTimer > 0.05) {
+      return 1.35; // 2.0s speed boost after breaking free or escaping Pos Satpam!
+    }
+    return 1.0;
+  }
+
+  public getTotalPenyusupCount(): number {
+    let total = this.localRole === 'penyusup' ? 1 : 0;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role === 'penyusup') total++;
+    }
+    return total;
+  }
+
+  public isSinglePenyusupMatch(): boolean {
+    return this.getTotalPenyusupCount() <= 1;
+  }
+
+  public getPosSatpamHandle(): PosSatpamHandle | null {
+    return this.posSatpam;
+  }
+
+  /**
+   * Returns world-space carry socket coordinates & yaw when local player is being carried by a WO!
+   */
+  public getLocalCarrierTransform(): { pos: THREE.Vector3; yaw: number } | null {
+    if (this.localPrisonerStatus !== 'CARRIED' || !this.localCarriedById) return null;
+    const carrier = this.remotePlayers.get(this.localCarriedById);
+    if (!carrier) return null;
+    carrier.rig.root.updateMatrixWorld(true);
+    carrier.rig.carrySocket.getWorldPosition(this.carrierSocketScratch);
+    return { pos: this.carrierSocketScratch, yaw: carrier.rig.root.rotation.y };
+  }
+
+  /**
+   * Stage 1: Penyusup rapid-tap MERONTA! wiggle struggle while CARRIED (~14 fast taps to hit 100%).
+   */
+  public tapLocalStruggle(): boolean {
+    if (!this.active || this.matchEnded || this.localPrisonerStatus !== 'CARRIED') return false;
+    this.localStrugglePct = Math.min(100, this.localStrugglePct + 7.5);
+    this.sound.playWiggleTick(this.localStrugglePct / 100);
+    this.callbacks.onCameraShake(0.05, 0.09);
+
+    if (this.localStrugglePct >= 100) {
+      const woId = this.localCarriedById ?? '';
+      const pkt: MpJailActionPacket = {
+        kind: 'break_free',
+        actorId: this.sync.getLocalPlayerId(),
+        targetId: this.sync.getLocalPlayerId(),
+        woId,
+      };
+      this.applyJailAction(pkt);
+      if (!this.offlinePractice) {
+        this.sync.broadcastJailAction(pkt);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Stage 1 Teammate Rescue Assist: Check if holding Es Sirup or Food Plate within <= 2.8m of a carrying WO!
+   */
+  public findSplashRescueTarget(localPos: THREE.Vector3): MpRemotePlayer | null {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localPrisonerStatus !== 'FREE') {
+      return null;
+    }
+    if (this.localCarriedLoot !== 'sirup_glass' && this.localCarriedLoot !== 'food_plate') {
+      return null;
+    }
+    let best: MpRemotePlayer | null = null;
+    let bestDist = 2.8;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role !== 'wo' || !rp.carryingTargetId) continue;
+      const d = Math.hypot(rp.rig.root.position.x - localPos.x, rp.rig.root.position.z - localPos.z);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = rp;
+      }
+    }
+    return best;
+  }
+
+  public triggerSplashRescue(localPos: THREE.Vector3): boolean {
+    const targetWo = this.findSplashRescueTarget(localPos);
+    if (!targetWo || !targetWo.carryingTargetId) return false;
+
+    // Consume Es Sirup / Food Plate
+    this.localCarriedLoot = 'none';
+    this.localLootPocketed = false;
+    this.syncLocalVisibleHeldProp();
+
+    const pkt: MpJailActionPacket = {
+      kind: 'splash_rescue',
+      actorId: this.sync.getLocalPlayerId(),
+      targetId: targetWo.carryingTargetId,
+      woId: targetWo.id,
+      x: targetWo.rig.root.position.x,
+      z: targetWo.rig.root.position.z,
+    };
+    this.applyJailAction(pkt);
+    if (!this.offlinePractice) {
+      this.sync.broadcastJailAction(pkt);
+    }
+    return true;
+  }
+
+  /**
+   * Stage 2 (Multiplayer >= 2 Penyusup): Find a Staff WO with rear-belt key within <= 2.2m
+   * while local Penyusup is positioned strictly inside the WO's 120-degree rear arc!
+   */
+  public findPickpocketTargetWo(localPos: THREE.Vector3): MpRemotePlayer | null {
+    if (
+      !this.active ||
+      this.matchEnded ||
+      this.localRole !== 'penyusup' ||
+      this.localPrisonerStatus !== 'FREE' ||
+      this.localHasStolenKey
+    ) {
+      return null;
+    }
+    const now = performance.now();
+    let best: MpRemotePlayer | null = null;
+    let bestDist = 2.2;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role !== 'wo' || !rp.hasJailKey || now < rp.stunUntil) continue;
+      const wx = rp.rig.root.position.x;
+      const wz = rp.rig.root.position.z;
+      const dx = localPos.x - wx;
+      const dz = localPos.z - wz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > bestDist || dist < 0.15) continue;
+
+      // 120-degree rear arc check: dot(dirFromWoToPlayer, woForward) <= -cos(60deg) = -0.5!
+      const woFwdX = Math.sin(rp.rig.root.rotation.y);
+      const woFwdZ = Math.cos(rp.rig.root.rotation.y);
+      const dot = (dx * woFwdX + dz * woFwdZ) / dist;
+      if (dot <= -0.5) {
+        bestDist = dist;
+        best = rp;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * CRITICAL "ACT NORMAL" TWIST: Silently steals the WO's rear-belt key!
+   * Plays soft cheeky jingle ONLY for the pickpocket player — ZERO alert/popup/sound to the WO!
+   */
+  public completeSilentKeyPickpocket(woId: string): boolean {
+    const wo = this.remotePlayers.get(woId);
+    if (!wo || !wo.hasJailKey || this.localHasStolenKey) return false;
+
+    this.localHasStolenKey = true;
+    wo.hasJailKey = false;
+    wo.rig.setJailKeyVisible(false);
+    this.sound.playKeyJingle();
+    if (this.localRig) {
+      this.vfx.spawnComicPopup('🔑 KUNCI DICOPET!', 'gold', this.localRig.root.position);
+    }
+    this.callbacks.onToast(
+      '🔑 Ssst! Kunci Pos Satpam berhasil dicopet diam-diam! Staff WO tidak sadar!',
+      'good',
+    );
+
+    const pkt: MpJailActionPacket = {
+      kind: 'pickpocket_silent',
+      actorId: this.sync.getLocalPlayerId(),
+      woId,
+    };
+    if (!this.offlinePractice) {
+      this.sync.broadcastJailAction(pkt);
+    }
+    return true;
+  }
+
+  /**
+   * Stage 2: Penyusup holding the stolen key unlocks Pos Satpam gate (1.5s hold) -> releases ALL jailed teammates!
+   */
+  public triggerKeyJailbreakUnlock(): boolean {
+    if (
+      !this.active ||
+      this.matchEnded ||
+      this.localRole !== 'penyusup' ||
+      this.localPrisonerStatus !== 'FREE' ||
+      !this.localHasStolenKey
+    ) {
+      return false;
+    }
+    const jailedIds: string[] = [];
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role === 'penyusup' && rp.prisonerStatus === 'JAILED') {
+        jailedIds.push(rp.id);
+      }
+    }
+    if (jailedIds.length === 0) return false;
+
+    this.localHasStolenKey = false;
+    const pkt: MpJailActionPacket = {
+      kind: 'gate_unlock',
+      actorId: this.sync.getLocalPlayerId(),
+      rescuedIds: jailedIds,
+    };
+    this.applyJailAction(pkt);
+    if (!this.offlinePractice) {
+      this.sync.broadcastJailAction(pkt);
+    }
+    return true;
+  }
+
+  /**
+   * Stage 3 (1v1 Online or Offline Practice): Lone Penyusup jailed for the 1st time can pick the lock with Tusuk Sate!
+   */
+  public canUseSoloLockpick(localPos: THREE.Vector3): boolean {
+    if (
+      !this.active ||
+      this.matchEnded ||
+      this.localRole !== 'penyusup' ||
+      this.localPrisonerStatus !== 'JAILED' ||
+      !this.isSinglePenyusupMatch() ||
+      this.localTimesJailed !== 1
+    ) {
+      return false;
+    }
+    const gate = this.posSatpam?.config.gatePosition ?? POS_SATPAM_GATE_POS;
+    return Math.hypot(localPos.x - gate.x, localPos.z - gate.z) <= 2.3;
+  }
+
+  /**
+   * Stage 3: Missed Tusuk Sate skill-check -> loud KLANG! + LOCKPICK_NOISE_PING to Staff WO!
+   */
+  public reportLockpickNoiseMiss(localPos: THREE.Vector3): void {
+    this.sound.playLockpickClang();
+    this.posSatpam?.triggerGateBang();
+    this.callbacks.onCameraShake(0.18, 0.25);
+
+    const pkt: MpLockpickNoisePingPacket = {
+      type: 'LOCKPICK_NOISE_PING',
+      playerId: this.sync.getLocalPlayerId(),
+      x: localPos.x,
+      z: localPos.z,
+    };
+    if (!this.offlinePractice) {
+      this.sync.broadcastLockpickNoisePing(pkt);
+    } else {
+      // Alert offline Practice WO bot to walk back toward Pos Satpam!
+      for (const bot of this.practiceBots) {
+        if (bot.role === 'wo' && bot.alertState !== 'carrying' && bot.alertState !== 'stunned') {
+          bot.investigateJailTimer = 9.0;
+          const rp = this.remotePlayers.get(bot.id);
+          if (rp) {
+            this.emotes.spawnBubble('🔊 Suara KLANG dari Pos Satpam?!', 'alert', rp.rig.root, 3.0);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Stage 3: 3 successful Tusuk Sate skill-check hits -> pops Pos Satpam open & escapes as BURONAN!
+   */
+  public completeSoloLockpickEscape(): void {
+    if (!this.active || this.matchEnded || this.localPrisonerStatus !== 'JAILED') return;
+    const pkt: MpJailActionPacket = {
+      kind: 'lockpick_escape',
+      actorId: this.sync.getLocalPlayerId(),
+      targetId: this.sync.getLocalPlayerId(),
+    };
+    this.applyJailAction(pkt);
+    if (!this.offlinePractice) {
+      this.sync.broadcastJailAction(pkt);
+    }
+  }
+
+  /**
+   * Allows jailed players walking inside Pos Satpam to bang loudly on the gate for comedic flair!
+   */
+  public triggerLocalGateBang(): void {
+    if (!this.active || this.localPrisonerStatus !== 'JAILED' || this.gateBangCooldown > 0.05) return;
+    this.gateBangCooldown = 1.6;
+    this.sound.playGateBang();
+    this.posSatpam?.triggerGateBang();
+    if (this.localRig) {
+      this.emotes.spawnBubble('💥 WOY BUKAIN DONG!!', 'warn', this.localRig.root, 2.2);
+    }
+    if (!this.offlinePractice) {
+      this.sync.broadcastJailAction({
+        kind: 'gate_bang',
+        actorId: this.sync.getLocalPlayerId(),
+      });
+    }
+  }
+
+  /**
+   * Disconnect Safety: If a carrying WO disconnects from Supabase Presence mid-carry,
+   * immediately release the carried player back to FREE!
+   */
+  public handlePresenceRosterUpdate(players: readonly MpLobbyPlayer[]): void {
+    if (!this.active || this.offlinePractice || this.matchEnded) return;
+    const liveIds = new Set(players.map((p) => p.id));
+
+    // Check if MY carrier disconnected!
+    if (
+      this.localPrisonerStatus === 'CARRIED' &&
+      this.localCarriedById &&
+      !liveIds.has(this.localCarriedById)
+    ) {
+      this.localPrisonerStatus = 'FREE';
+      this.localIsCaught = false;
+      this.localCarriedById = null;
+      this.localStrugglePct = 0;
+      this.localGrabImmunityTimer = 2.5;
+      this.callbacks.onToast('⚡ Staff WO terputus — kamu langsung terlepas bebas!', 'good');
+    }
+
+    // Check if any remote carrier disconnected while carrying a remote player!
+    for (const [id, rp] of this.remotePlayers.entries()) {
+      if (!liveIds.has(id) && rp.carryingTargetId) {
+        const victim = this.remotePlayers.get(rp.carryingTargetId);
+        if (victim && victim.prisonerStatus === 'CARRIED') {
+          victim.prisonerStatus = 'FREE';
+          victim.isCaught = false;
+          victim.carriedById = null;
+          victim.strugglePct = 0;
+        }
+        rp.carryingTargetId = null;
+      }
+    }
   }
 
   public isLocalInCatchGrace(): boolean {
@@ -1227,7 +1537,7 @@ export class MultiplayerMatchController {
   public getJailedTeammatesCount(): number {
     let count = 0;
     for (const rp of this.remotePlayers.values()) {
-      if (rp.role === 'penyusup' && rp.isCaught) count++;
+      if (rp.role === 'penyusup' && rp.prisonerStatus === 'JAILED') count++;
     }
     return count;
   }
@@ -1246,12 +1556,12 @@ export class MultiplayerMatchController {
   }
 
   public getHudSnapshot(): MpHudSnapshot {
-    let jailed = this.localRole === 'penyusup' && this.localIsCaught ? 1 : 0;
+    let jailed = this.localRole === 'penyusup' && this.localPrisonerStatus === 'JAILED' ? 1 : 0;
     let totalPenyusup = this.localRole === 'penyusup' ? 1 : 0;
     for (const rp of this.remotePlayers.values()) {
       if (rp.role === 'penyusup') {
         totalPenyusup++;
-        if (rp.isCaught) jailed++;
+        if (rp.prisonerStatus === 'JAILED') jailed++;
       }
     }
 
@@ -1266,7 +1576,16 @@ export class MultiplayerMatchController {
     this.hudScratch.carriedLoot = this.localCarriedLoot;
     this.hudScratch.isLootPocketed = this.isLocalLootPocketed();
     this.hudScratch.detectiveCooldown = this.localDetectiveCooldown;
-    this.hudScratch.isCaught = this.localIsCaught;
+    this.hudScratch.isCaught = this.localPrisonerStatus !== 'FREE';
+    this.hudScratch.prisonerStatus = this.localPrisonerStatus;
+    this.hudScratch.timesJailed = this.localTimesJailed;
+    this.hudScratch.strugglePct = this.localStrugglePct;
+    this.hudScratch.isCarryingPrisoner = this.localCarryingTargetId !== null;
+    this.hudScratch.hasStolenKey = this.localHasStolenKey;
+    this.hudScratch.hasJailKey = this.localHasJailKey;
+    this.hudScratch.isBuronan =
+      this.localRole === 'penyusup' && totalPenyusup <= 1 && this.localTimesJailed === 1 && this.localPrisonerStatus === 'FREE';
+    this.hudScratch.woNoisePingActive = this.woNoisePingTimer > 0.05;
     this.hudScratch.isCatchGrace = this.localCatchGraceTimer > 0.05;
     this.hudScratch.catchGraceRemaining = this.localCatchGraceTimer;
     this.hudScratch.isStunned = this.localStunTimer > 0.05;
@@ -1307,7 +1626,9 @@ export class MultiplayerMatchController {
     this.initStatsFromAssignments();
     this.spawnRemotePlayers(localId);
     this.spawnFifteenAiNpcs();
-    this.posSatpam.group.visible = true;
+    this.posSatpam?.setGateOpen(false);
+    this.posSatpam?.setDropOffVisible(false);
+    this.posSatpam?.setRescueHighlight(false);
 
     const sp = this.getSpawnForAssignment(myAssign);
     this.callbacks.onLocalTeleport(sp.x, sp.z, myAssign.role === 'wo' ? Math.PI : 0);
@@ -1389,7 +1710,9 @@ export class MultiplayerMatchController {
     this.spawnRemotePlayers(localId);
     this.spawnFifteenAiNpcs();
     this.initPracticeBots();
-    this.posSatpam.group.visible = true;
+    this.posSatpam?.setGateOpen(false);
+    this.posSatpam?.setDropOffVisible(false);
+    this.posSatpam?.setRescueHighlight(false);
 
     const sp = this.getSpawnForAssignment(assignments[localId]);
     this.callbacks.onLocalTeleport(sp.x, sp.z, role === 'wo' ? Math.PI : 0);
@@ -1404,6 +1727,17 @@ export class MultiplayerMatchController {
     this.offlinePractice = false;
     this.matchEnded = false;
     this.localIsCaught = false;
+    this.localPrisonerStatus = 'FREE';
+    this.localTimesJailed = 0;
+    this.localCarriedById = null;
+    this.localCarryingTargetId = null;
+    this.localStrugglePct = 0;
+    this.localHasStolenKey = false;
+    this.localHasJailKey = true;
+    this.localKeyRespawnTimer = 0;
+    this.localSpeedBoostTimer = 0;
+    this.localGrabImmunityTimer = 0;
+    this.woNoisePingTimer = 0;
     this.localCatchGraceTimer = 0;
     this.pendingAllJailedTimer = 0;
     this.woDangerIntensity = 0;
@@ -1413,7 +1747,9 @@ export class MultiplayerMatchController {
     this.blackoutRemaining = 0;
     this.remixRemaining = 0;
     this.mcEvent = null;
-    this.posSatpam.group.visible = false;
+    this.posSatpam?.setGateOpen(false);
+    this.posSatpam?.setDropOffVisible(false);
+    this.posSatpam?.setRescueHighlight(false);
     for (const b of this.objectiveBeacons) {
       b.group.visible = false;
     }
@@ -1506,24 +1842,74 @@ export class MultiplayerMatchController {
     if (this.organSabotageCooldown > 0) {
       this.organSabotageCooldown = Math.max(0, this.organSabotageCooldown - dt);
     }
+    if (this.localSpeedBoostTimer > 0) {
+      this.localSpeedBoostTimer = Math.max(0, this.localSpeedBoostTimer - dt);
+    }
+    if (this.localGrabImmunityTimer > 0) {
+      this.localGrabImmunityTimer = Math.max(0, this.localGrabImmunityTimer - dt);
+    }
+    if (this.woNoisePingTimer > 0) {
+      this.woNoisePingTimer = Math.max(0, this.woNoisePingTimer - dt);
+    }
+    if (this.gateBangCooldown > 0) {
+      this.gateBangCooldown = Math.max(0, this.gateBangCooldown - dt);
+    }
+    if (this.posSatpamGateAutoCloseTimer > 0) {
+      this.posSatpamGateAutoCloseTimer = Math.max(0, this.posSatpamGateAutoCloseTimer - dt);
+      if (this.posSatpamGateAutoCloseTimer === 0 && this.posSatpamGateOpen) {
+        this.posSatpamGateOpen = false;
+        this.posSatpam?.setGateOpen(false);
+      }
+    }
+    // 10s WO belt key respawn timer after Pos Satpam unlock!
+    if (this.localKeyRespawnTimer > 0) {
+      this.localKeyRespawnTimer = Math.max(0, this.localKeyRespawnTimer - dt);
+      if (this.localKeyRespawnTimer === 0 && this.localRole === 'wo' && !this.localHasJailKey) {
+        this.localHasJailKey = true;
+        this.localRig?.setJailKeyVisible(true);
+        if (!this.offlinePractice) {
+          this.sync.broadcastJailAction({
+            kind: 'key_respawn',
+            actorId: this.sync.getLocalPlayerId(),
+            woId: this.sync.getLocalPlayerId(),
+          });
+        }
+      }
+    }
+    // Slight struggle bar decay (~4.5%/s) while carried so rapid mashing (~14 fast taps / ~5.5s) feels tense!
+    if (this.localPrisonerStatus === 'CARRIED' && this.localStrugglePct > 0) {
+      this.localStrugglePct = Math.max(0, this.localStrugglePct - dt * 4.5);
+    }
+
+    // Check if local Staff WO carrying a prisoner reached Pos Satpam drop-off zone!
+    if (this.localRole === 'wo' && this.localCarryingTargetId) {
+      const dropPos = this.posSatpam?.config.dropOffPosition ?? POS_SATPAM_DROPOFF_POS;
+      const dropRad = this.posSatpam?.config.dropOffRadius ?? 1.8;
+      if (Math.hypot(localPos.x - dropPos.x, localPos.z - dropPos.z) <= dropRad) {
+        const victimId = this.localCarryingTargetId;
+        const victim = this.remotePlayers.get(victimId);
+        const nextTimes = (victim?.timesJailed ?? 0) + 1;
+        const pkt: MpJailActionPacket = {
+          kind: 'lock_in',
+          actorId: this.sync.getLocalPlayerId(),
+          targetId: victimId,
+          woId: this.sync.getLocalPlayerId(),
+          timesJailed: nextTimes,
+        };
+        this.applyJailAction(pkt);
+        if (!this.offlinePractice) {
+          this.sync.broadcastJailAction(pkt);
+        }
+      }
+    }
+
     // Tick Evidence Clue Props (25s lifetime, 1.5s escape direction sampling, WO scan highlight!) & Scan Rings
     this.updateEvidenceCluesAndRings(dt, elapsed, localPos);
     // Animate subtle pocket steam if local player has hidden loot in pocket
     if (this.localPocketBulgeMesh && this.localPocketBulgeMesh.visible) {
       this.animatePocketSteam(this.localPocketBulgeMesh, elapsed);
     }
-    // 2.0s Catch Grace Feedback before smoothly moving caught Penyusup to Pos Satpam cage!
-    if (this.localCatchGraceTimer > 0) {
-      this.localCatchGraceTimer = Math.max(0, this.localCatchGraceTimer - dt);
-      if (this.localCatchGraceTimer === 0 && this.localIsCaught) {
-        this.callbacks.onLocalTeleport(POS_SATPAM_POS.x, POS_SATPAM_POS.z, 0);
-        this.callbacks.onToast(
-          '🔒 Kamu sekarang di kurungan Pos Satpam! Tunggu rekanmu membebaskanmu!',
-          'twist',
-        );
-      }
-    }
-    // Delayed all-jailed end check so players always get the 2-second "TERTANGKAP WO!" moment (never instant cut!)
+    // Delayed all-jailed end check so players always get dramatic lock-in feedback!
     if (this.pendingAllJailedTimer > 0) {
       this.pendingAllJailedTimer = Math.max(0, this.pendingAllJailedTimer - dt);
       if (this.pendingAllJailedTimer === 0) {
@@ -1535,7 +1921,7 @@ export class MultiplayerMatchController {
     }
 
     // Track Mimic stealth seconds for "Paling Licin Menyamar" award
-    if (this.localRole === 'penyusup' && !this.localIsCaught && this.localMimicMode) {
+    if (this.localRole === 'penyusup' && this.localPrisonerStatus === 'FREE' && this.localMimicMode) {
       const myStat = this.statsMap.get(this.sync.getLocalPlayerId());
       if (myStat) myStat.mimicSeconds += dt;
     }
@@ -1550,20 +1936,19 @@ export class MultiplayerMatchController {
     if (this.localRig && this.localAnimator) {
       this.localRig.root.position.copy(localPos);
       this.localRig.root.rotation.y = localRotY;
+      this.localRig.contactShadow.visible =
+        this.localPrisonerStatus !== 'CARRIED' && this.localRig.bodyPivot.visible;
+      this.localRig.setJailKeyVisible(this.localRole === 'wo' && this.localHasJailKey);
       this.localAnimator.setState(localAnim);
       this.localAnimator.update(dt);
     }
 
-    // Animate Pos Satpam rescue ring if anyone is jailed
-    const someoneJailed = this.localIsCaught || this.getJailedTeammatesCount() > 0;
-    this.posSatpam.ringMesh.visible = someoneJailed;
-    if (someoneJailed) {
-      const pulse = 1 + Math.sin(elapsed * 4.5) * 0.08;
-      this.posSatpam.ringMesh.scale.setScalar(pulse);
-      this.posSatpam.barsMat.opacity = 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(elapsed * 6.0));
-    } else {
-      this.posSatpam.barsMat.opacity = 0.28;
-    }
+    // Drive physical Pos Satpam Drop-Off Beacon (for carrying WO) & Rescue Highlight (when prisoners jailed)
+    const someoneJailed = this.localPrisonerStatus === 'JAILED' || this.getJailedTeammatesCount() > 0;
+    this.posSatpam?.setDropOffVisible(this.localRole === 'wo' && this.localCarryingTargetId !== null);
+    this.posSatpam?.setRescueHighlight(
+      someoneJailed && this.localRole === 'penyusup' && this.localPrisonerStatus === 'FREE',
+    );
 
     const isAuthority = this.offlinePractice || this.sync.isHost();
 
@@ -1606,12 +1991,19 @@ export class MultiplayerMatchController {
         heldItem: this.localHeldItem,
         emote: localEmote,
         role: this.localRole,
-        isCaught: this.localIsCaught,
+        isCaught: this.localPrisonerStatus === 'JAILED',
         isMimic: this.localMimicMode,
         escaped: this.localEscaped,
         skin: this.localSkin,
         pocketLoot: this.isLocalLootPocketed(),
         disguiseId: this.localDisguise,
+        prisonerStatus: this.localPrisonerStatus,
+        timesJailed: this.localTimesJailed,
+        carriedById: this.localCarriedById,
+        hasStolenKey: this.localHasStolenKey,
+        strugglePct: this.localStrugglePct,
+        hasJailKey: this.localHasJailKey,
+        stunRemaining: this.localStunTimer,
       });
     }
   }
@@ -1735,8 +2127,12 @@ export class MultiplayerMatchController {
    */
   public triggerWoCatchWhistle(localPos: THREE.Vector3, lookYaw: number): void {
     if (!this.active || this.matchEnded || this.localRole !== 'wo') return;
+    if (this.localCarryingTargetId !== null) {
+      this.callbacks.onToast('🏃 Bawa tahanan dulu ke Pos Satpam (arah Barat Daya)!', 'default');
+      return;
+    }
     if (this.localStunTimer > 0.05) {
-      this.callbacks.onToast(`😵 Masih pusing salah tangkap (${Math.ceil(this.localStunTimer)}d)!`);
+      this.callbacks.onToast(`😵 Masih pusing (${Math.ceil(this.localStunTimer)}d)!`);
       return;
     }
     if (this.localWhistleCooldown > 0.05) return;
@@ -1745,14 +2141,21 @@ export class MultiplayerMatchController {
     this.localWhistleCooldown = 1.1;
     const fwdX = Math.sin(lookYaw);
     const fwdZ = Math.cos(lookYaw);
-    const playerMaxRange = 1.85;
-    const npcMaxRange = 2.15;
+    const playerMaxRange = 1.8;
+    const npcMaxRange = 2.1;
 
-    // 1. Check real uncaught Penyusup players first (tight 1.85m catch range for thrilling chases!)
+    // 1. Check real FREE & non-immune Penyusup players first (1.8m catch range!)
     let bestPlayer: MpRemotePlayer | null = null;
     let bestPlayerScore = Infinity;
     for (const rp of this.remotePlayers.values()) {
-      if (rp.role !== 'penyusup' || rp.isCaught || rp.escaped) continue;
+      if (
+        rp.role !== 'penyusup' ||
+        rp.prisonerStatus !== 'FREE' ||
+        rp.escaped ||
+        rp.grabImmunityTimer > 0.05
+      ) {
+        continue;
+      }
       const dx = rp.rig.root.position.x - localPos.x;
       const dz = rp.rig.root.position.z - localPos.z;
       const dist = Math.hypot(dx, dz);
@@ -1849,7 +2252,15 @@ export class MultiplayerMatchController {
     rp.targetZ = pkt.z;
     rp.targetRotY = pkt.rotY;
     rp.animState = pkt.animState;
-    rp.isCaught = pkt.isCaught;
+    rp.prisonerStatus = pkt.prisonerStatus;
+    rp.timesJailed = pkt.timesJailed;
+    rp.carriedById = pkt.carriedById;
+    rp.hasStolenKey = pkt.hasStolenKey;
+    rp.strugglePct = pkt.strugglePct;
+    rp.hasJailKey = pkt.hasJailKey;
+    rp.rig.setJailKeyVisible(rp.role === 'wo' && rp.hasJailKey);
+    rp.stunUntil = pkt.stunUntil;
+    rp.isCaught = pkt.prisonerStatus === 'JAILED';
     rp.isMimic = pkt.isMimic;
     rp.escaped = pkt.escaped;
     rp.pocketLoot = Boolean(pkt.pocketLoot);
@@ -1931,6 +2342,10 @@ export class MultiplayerMatchController {
     }
     this.mcEvent = snap.mcEvent;
     this.mcEventRemaining = snap.mcEventRemaining;
+    if (typeof snap.posSatpamGateOpen === 'boolean' && snap.posSatpamGateOpen !== this.posSatpamGateOpen) {
+      this.posSatpamGateOpen = snap.posSatpamGateOpen;
+      this.posSatpam?.setGateOpen(snap.posSatpamGateOpen);
+    }
 
     for (let i = 0; i < this.mpNpcs.length && i < snap.npcs.length; i++) {
       const npc = this.mpNpcs[i];
@@ -2000,6 +2415,21 @@ export class MultiplayerMatchController {
     this.emotes.spawnBubble(bubbleText, 'cream', rp.rig.root, 2.2);
   }
 
+  public handleIncomingJailAction(pkt: MpJailActionPacket): void {
+    if (!this.active || this.matchEnded) return;
+    this.applyJailAction(pkt);
+  }
+
+  public handleIncomingLockpickNoisePing(_pkt: MpLockpickNoisePingPacket): void {
+    if (!this.active || this.matchEnded) return;
+    // Play metallic KLANG! & flash directional alert ONLY to Staff WO!
+    if (this.localRole === 'wo') {
+      this.sound.playLockpickClang();
+      this.woNoisePingTimer = 4.5;
+      this.callbacks.onToast('🔊 Suara logam KLANG! dari Pos Satpam! Cepat cek tahanan!', 'twist');
+    }
+  }
+
   public handleIncomingMatchEnd(pkt: MpMatchEndPacket): void {
     if (!this.active || this.matchEnded) return;
     this.matchEnded = true;
@@ -2009,7 +2439,6 @@ export class MultiplayerMatchController {
 
   public dispose(): void {
     this.teardownEntities();
-    this.scene.remove(this.posSatpam.group);
     for (const b of this.objectiveBeacons) {
       this.scene.remove(b.group);
     }
@@ -2342,6 +2771,7 @@ export class MultiplayerMatchController {
         remixRemaining: this.remixRemaining,
         mcEvent: this.mcEvent,
         mcEventRemaining: this.mcEventRemaining,
+        posSatpamGateOpen: this.posSatpamGateOpen,
       });
     }
 
@@ -2378,21 +2808,59 @@ export class MultiplayerMatchController {
    */
   private interpolateRemotePlayers(dt: number, elapsed: number): void {
     const alpha = 1 - Math.exp(-13.0 * dt);
+    const localId = this.sync.getLocalPlayerId();
+    const now = performance.now();
+
     for (const rp of this.remotePlayers.values()) {
-      if (rp.catchGraceTimer > 0) {
-        rp.catchGraceTimer = Math.max(0, rp.catchGraceTimer - dt);
-        if (rp.catchGraceTimer === 0 && rp.isCaught) {
-          rp.targetX = POS_SATPAM_POS.x + (Math.random() - 0.5) * 0.9;
-          rp.targetZ = POS_SATPAM_POS.z + (Math.random() - 0.5) * 0.9;
-          rp.rig.root.position.set(rp.targetX, 0, rp.targetZ);
+      if (rp.grabImmunityTimer > 0) {
+        rp.grabImmunityTimer = Math.max(0, rp.grabImmunityTimer - dt);
+      }
+      if (rp.keyRespawnTimer > 0) {
+        rp.keyRespawnTimer = Math.max(0, rp.keyRespawnTimer - dt);
+        if (rp.keyRespawnTimer === 0 && rp.role === 'wo') {
+          rp.hasJailKey = true;
+          rp.rig.setJailKeyVisible(true);
         }
       }
+
+      // If this remote Penyusup is currently CARRIED by local WO or another remote WO, snap onto their carrySocket!
+      if (rp.prisonerStatus === 'CARRIED' && rp.carriedById) {
+        const carrierRig =
+          rp.carriedById === localId
+            ? this.localRig
+            : this.remotePlayers.get(rp.carriedById)?.rig ?? null;
+        if (carrierRig) {
+          carrierRig.root.updateMatrixWorld(true);
+          carrierRig.carrySocket.getWorldPosition(this.carrierSocketScratch);
+          rp.rig.root.position.copy(this.carrierSocketScratch);
+          rp.rig.root.rotation.y = carrierRig.root.rotation.y;
+          rp.rig.contactShadow.visible = false;
+          rp.animator.setState('carried');
+          rp.animator.update(dt);
+          if (rp.allyMarker) {
+            rp.allyMarker.position.y = 1.15 + Math.sin(elapsed * 5.0) * 0.06;
+            rp.allyMarker.rotation.y = elapsed * 2.5;
+          }
+          continue;
+        }
+      }
+
+      rp.rig.contactShadow.visible = rp.rig.bodyPivot.visible;
       const pos = rp.rig.root.position;
       pos.x = THREE.MathUtils.lerp(pos.x, rp.targetX, alpha);
+      pos.y = 0;
       pos.z = THREE.MathUtils.lerp(pos.z, rp.targetZ, alpha);
       rp.rig.root.rotation.y = shortestAngleLerp(rp.rig.root.rotation.y, rp.targetRotY, alpha);
-      rp.animator.setState(rp.isCaught ? 'panic' : rp.animState);
+
+      let resolvedAnim: AnimationState = rp.animState;
+      if (rp.role === 'wo' && now < rp.stunUntil) {
+        resolvedAnim = 'stunned';
+      } else if (rp.role === 'wo' && rp.carryingTargetId) {
+        resolvedAnim = 'carrying';
+      }
+      rp.animator.setState(resolvedAnim);
       rp.animator.update(dt);
+      rp.rig.setJailKeyVisible(rp.role === 'wo' && rp.hasJailKey);
 
       if (rp.allyMarker) {
         rp.allyMarker.position.y = 1.68 + Math.sin(elapsed * 4.0) * 0.06;
@@ -2642,46 +3110,18 @@ export class MultiplayerMatchController {
     const isAuthority = this.offlinePractice || this.sync.isHost();
 
     if (pkt.hitKind === 'player') {
-      this.sound.playWhistleBlast();
-      this.sound.playCrowdGasp();
+      // Stage 1: Replace instant-jail with physical GRAB & CARRY-TO-POS-SATPAM!
       const woStat = this.statsMap.get(pkt.woId);
       if (woStat) woStat.catchesMade += 1;
       const victimStat = this.statsMap.get(pkt.targetId);
       if (victimStat) victimStat.timesCaught += 1;
 
-      if (pkt.woId === localId || pkt.targetId === localId) {
-        // Dramatic 0.4s impact hit-stop + camera punch zoom!
-        this.callbacks.onCatchImpact(0.4);
-      }
-
-      if (pkt.targetId === localId && !this.localIsCaught) {
-        // 2-second dramatic "TERCYDUK!!" feedback before moving into Pos Satpam cage!
-        this.localIsCaught = true;
-        this.localCatchGraceTimer = 2.0;
-        this.localMimicMode = false;
-        this.callbacks.onCameraShake(0.32, 0.5);
-        if (this.localRig) {
-          this.vfx.spawnComicPopup('🚨 TERCYDUK!!', 'alert', this.localRig.root.position);
-        }
-        this.callbacks.onToast(
-          '🚨 TERCYDUK!! Digelandang Staff WO ke Pos Satpam...',
-          'twist',
-        );
-      } else {
-        const rp = this.remotePlayers.get(pkt.targetId);
-        if (rp) {
-          rp.isCaught = true;
-          rp.catchGraceTimer = 2.0;
-          this.vfx.spawnComicPopup('🚨 TERCYDUK!!', 'alert', rp.rig.root.position);
-          this.emotes.spawnBubble('😱 TERCYDUK!!', 'alert', rp.rig.root, 2.6);
-        }
-        const victimName = this.assignments[pkt.targetId]?.nickname ?? 'Penyusup';
-        this.callbacks.onToast(`🚨 TERCYDUK!! ${victimName} digelandang ke Pos Satpam!`, 'good');
-      }
-
-      if (isAuthority) {
-        this.checkAllPenyusupJailed();
-      }
+      this.applyJailAction({
+        kind: 'grab',
+        actorId: pkt.woId,
+        targetId: pkt.targetId,
+        woId: pkt.woId,
+      });
     } else if (pkt.hitKind === 'npc') {
       // Innocent AI NPC got whistled -> Lose 1 charge + 3s stun + pushback recoil + angry NPC + laughing crowd!
       this.sound.playBuffPenalty();
@@ -2760,37 +3200,379 @@ export class MultiplayerMatchController {
     }
   }
 
-  private applyRescueAction(pkt: MpRescueActionPacket): void {
+  private applyJailAction(pkt: MpJailActionPacket): void {
     const localId = this.sync.getLocalPlayerId();
-    this.sound.playBuffPositive();
+    const isAuthority = this.offlinePractice || this.sync.isHost();
 
-    const rescuerStat = this.statsMap.get(pkt.rescuerId);
-    if (rescuerStat) rescuerStat.rescuesMade += 1;
+    if (pkt.kind === 'grab') {
+      const woId = pkt.woId ?? pkt.actorId;
+      const targetId = pkt.targetId ?? '';
+      if (!targetId) return;
 
-    for (const rid of pkt.rescuedIds) {
-      if (rid === localId && this.localIsCaught) {
-        this.localIsCaught = false;
-        this.localCatchGraceTimer = 0;
-        this.callbacks.onLocalTeleport(POS_SATPAM_POS.x + 2.2, POS_SATPAM_POS.z, Math.PI);
-        this.callbacks.onToast('🔓 BEBAS! Rekanmu membobol kunci Pos Satpam! Kabur!', 'good');
+      this.sound.playWhistleBlast();
+      this.sound.playCrowdGasp();
+      if (woId === localId || targetId === localId) {
+        this.callbacks.onCatchImpact(0.28);
+      }
+
+      if (woId === localId) {
+        this.localCarryingTargetId = targetId;
+        this.callbacks.onToast(
+          '🚨 TERTANGKAP! Bawa ke zona kuning POS SATPAM (Barat Daya) sebelum dia meronta!',
+          'good',
+        );
       } else {
-        const rp = this.remotePlayers.get(rid);
-        if (rp) {
-          rp.isCaught = false;
-          rp.catchGraceTimer = 0;
-          rp.targetX = POS_SATPAM_POS.x + 2.2;
-          rp.targetZ = POS_SATPAM_POS.z;
-          this.emotes.spawnBubble('🔓 BEBAS!!', 'good', rp.rig.root, 2.5);
+        const woRp = this.remotePlayers.get(woId);
+        if (woRp) woRp.carryingTargetId = targetId;
+      }
+
+      if (targetId === localId) {
+        if (this.localSeatedChair) this.standUpFromChair(false);
+        this.localPrisonerStatus = 'CARRIED';
+        this.localIsCaught = true;
+        this.localCarriedById = woId;
+        this.localStrugglePct = 0;
+        this.localMimicMode = false;
+        this.syncLocalVisibleHeldProp();
+        this.callbacks.onCameraShake(0.28, 0.42);
+        if (this.localRig) {
+          this.vfx.spawnComicPopup('🚨 DIGENDONG WO!', 'alert', this.localRig.root.position);
+        }
+        this.callbacks.onToast(
+          '🚨 DIGENDONG WO! Tap cepat MERONTA! / Space sebelum sampai Pos Satpam!',
+          'twist',
+        );
+      } else {
+        const victim = this.remotePlayers.get(targetId);
+        if (victim) {
+          victim.prisonerStatus = 'CARRIED';
+          victim.isCaught = true;
+          victim.carriedById = woId;
+          victim.strugglePct = 0;
+          this.vfx.spawnComicPopup('🚨 DIGENDONG!', 'alert', victim.rig.root.position);
+          this.emotes.spawnBubble('😱 LEPASIN WOI!!', 'alert', victim.rig.root, 2.5);
+        }
+        if (woId !== localId) {
+          const victimName = this.assignments[targetId]?.nickname ?? 'Penyusup';
+          this.callbacks.onToast(
+            `🚨 ${victimName} sedang digendong WO! Siram pakai Es Sirup / Piring untuk menolong!`,
+            'twist',
+          );
         }
       }
+      return;
     }
-    this.pendingAllJailedTimer = 0;
 
-    if (pkt.rescuerId === localId) {
-      this.callbacks.onToast('🔓 Pos Satpam berhasil dibobol! Rekanmu bebas!', 'good');
-    } else if (!pkt.rescuedIds.includes(localId)) {
-      this.callbacks.onToast('🚨 PERINGATAN! Pos Satpam dibobol Penyusup!', 'twist');
+    if (pkt.kind === 'break_free' || pkt.kind === 'splash_rescue') {
+      const woId = pkt.woId ?? '';
+      const targetId = pkt.targetId ?? pkt.actorId;
+      const isSplash = pkt.kind === 'splash_rescue';
+
+      if (isSplash) {
+        this.sound.playSplashThrow();
+      } else {
+        this.sound.playBreakFree();
+      }
+
+      // Stun the carrying WO for 2.5s + knockback!
+      const stunLabel = isSplash ? '😵 AW! LENGKET BANGET!' : '😵 AW! LICIN BANGET!';
+      if (woId === localId) {
+        this.localCarryingTargetId = null;
+        this.localStunTimer = 2.5;
+        this.callbacks.onCameraShake(0.3, 0.36);
+        this.callbacks.onLocalKnockback(
+          -Math.sin(this.localRig?.root.rotation.y ?? 0),
+          -Math.cos(this.localRig?.root.rotation.y ?? 0),
+          1.2,
+        );
+        if (this.localRig) {
+          this.vfx.spawnComicPopup(stunLabel, 'alert', this.localRig.root.position);
+        }
+        this.callbacks.onToast(
+          isSplash
+            ? '🍧 DISIRAM REKANNYA! Tahanan lolos & kamu kena stun 2.5d!'
+            : '💥 AW! LICIN BANGET! Tahanan berhasil meronta lepas (Stun 2.5d)!',
+          'twist',
+        );
+      } else {
+        const woRp = this.remotePlayers.get(woId);
+        if (woRp) {
+          woRp.carryingTargetId = null;
+          woRp.stunUntil = performance.now() + 2500;
+          this.emotes.spawnBubble(stunLabel, 'alert', woRp.rig.root, 2.8);
+          this.vfx.spawnComicPopup(isSplash ? '🍧 SPLASH!' : '💥 LOLOS!', 'gold', woRp.rig.root.position);
+        }
+        // If offline practice AI WO bot, switch it to stunned state!
+        const pBot = this.practiceBots.find((b) => b.id === woId);
+        if (pBot) {
+          pBot.alertState = 'stunned';
+          pBot.stunTimer = 2.5;
+          pBot.whistleCd = 4.0;
+          pBot.navigator.reset();
+        }
+      }
+
+      // Free the carried Penyusup with 2.0s speed boost + 3.0s grab immunity!
+      const carrierPos =
+        woId === localId
+          ? this.localRig?.root.position
+          : this.remotePlayers.get(woId)?.rig.root.position;
+      const dropBaseX = carrierPos ? carrierPos.x : pkt.x ?? 0;
+      const dropBaseZ = carrierPos ? carrierPos.z : pkt.z ?? 0;
+      const safeDrop = this.collision.resolveCircle(dropBaseX + 1.05, dropBaseZ + 0.65, 0.38, this.colScratch);
+
+      if (targetId === localId) {
+        this.localPrisonerStatus = 'FREE';
+        this.localIsCaught = false;
+        this.localCarriedById = null;
+        this.localStrugglePct = 0;
+        this.localSpeedBoostTimer = 2.0;
+        this.localGrabImmunityTimer = 3.0;
+        this.syncLocalVisibleHeldProp();
+        this.callbacks.onLocalTeleport(safeDrop.x, safeDrop.z, this.localRig?.root.rotation.y ?? 0);
+        this.callbacks.onToast(
+          isSplash
+            ? '🍧 REKANMU MENYIRAM WO! Kamu bebas + Speed Boost 2d!'
+            : '⚡ BERHASIL MERONTA! WO Stun 2.5d — KABUR! (Speed Boost 2d!)',
+          'good',
+        );
+      } else {
+        const victim = this.remotePlayers.get(targetId);
+        if (victim) {
+          victim.prisonerStatus = 'FREE';
+          victim.isCaught = false;
+          victim.carriedById = null;
+          victim.strugglePct = 0;
+          victim.grabImmunityTimer = 3.0;
+          victim.targetX = safeDrop.x;
+          victim.targetZ = safeDrop.z;
+          victim.rig.root.position.set(safeDrop.x, 0, safeDrop.z);
+          this.emotes.spawnBubble('💨 KABUUUR!!', 'good', victim.rig.root, 2.4);
+        }
+        if (pkt.actorId === localId && isSplash) {
+          const st = this.statsMap.get(localId);
+          if (st) st.rescuesMade += 1;
+          this.callbacks.onToast('🍧 SPLASH TEPAT SASARAN! WO Stun 2.5d & rekanmu bebas!', 'good');
+        }
+      }
+      return;
     }
+
+    if (pkt.kind === 'lock_in') {
+      const woId = pkt.woId ?? pkt.actorId;
+      const targetId = pkt.targetId ?? '';
+      if (!targetId) return;
+
+      this.sound.playPadlockSlam();
+      this.posSatpamGateOpen = false;
+      this.posSatpam?.setGateOpen(false);
+      this.posSatpam?.triggerGateBang();
+
+      if (woId === localId) {
+        this.localCarryingTargetId = null;
+      } else {
+        const woRp = this.remotePlayers.get(woId);
+        if (woRp) woRp.carryingTargetId = null;
+      }
+
+      const cellSpawn = this.posSatpam?.config.cellSpawn ?? POS_SATPAM_POS;
+      const jitterX = (Math.random() - 0.5) * 0.7;
+      const jitterZ = (Math.random() - 0.5) * 0.7;
+
+      if (targetId === localId) {
+        this.localPrisonerStatus = 'JAILED';
+        this.localIsCaught = true;
+        this.localCarriedById = null;
+        this.localStrugglePct = 0;
+        this.localTimesJailed = typeof pkt.timesJailed === 'number' ? pkt.timesJailed : this.localTimesJailed + 1;
+        this.syncLocalVisibleHeldProp();
+        this.callbacks.onLocalTeleport(cellSpawn.x + jitterX, cellSpawn.z + jitterZ, Math.PI / 2);
+        this.callbacks.onCameraShake(0.24, 0.32);
+
+        if (this.isSinglePenyusupMatch() && this.localTimesJailed === 1) {
+          this.callbacks.onToast(
+            '🔒 DIKUNCI DI POS SATPAM! Dekati gerbang & pakai Tusuk Sate (CONGKEL GEMBOK) untuk kabur!',
+            'twist',
+          );
+        } else if (this.isSinglePenyusupMatch() && this.localTimesJailed >= 2) {
+          this.callbacks.onToast('🔒 TERTANGKAP KEDUA KALINYA! Masuk Lambe Kondangan!', 'twist');
+        } else {
+          this.callbacks.onToast(
+            '🔒 DIKUNCI DI POS SATPAM! Tunggu rekanmu mencopet kunci sabuk WO!',
+            'twist',
+          );
+        }
+      } else {
+        const victim = this.remotePlayers.get(targetId);
+        if (victim) {
+          victim.prisonerStatus = 'JAILED';
+          victim.isCaught = true;
+          victim.carriedById = null;
+          victim.strugglePct = 0;
+          victim.timesJailed = typeof pkt.timesJailed === 'number' ? pkt.timesJailed : victim.timesJailed + 1;
+          victim.targetX = cellSpawn.x + jitterX;
+          victim.targetZ = cellSpawn.z + jitterZ;
+          victim.rig.root.position.set(victim.targetX, 0, victim.targetZ);
+          this.emotes.spawnBubble('🔒 TOLONG COPET KUNCI WO!!', 'alert', victim.rig.root, 3.0);
+        }
+        const victimName = this.assignments[targetId]?.nickname ?? 'Penyusup';
+        this.callbacks.onToast(
+          woId === localId
+            ? `🔒 ${victimName} berhasil dikunci di Pos Satpam!`
+            : `🔒 ${victimName} dikunci di Pos Satpam! Copet kunci di sabuk belakang WO untuk membebaskan!`,
+          woId === localId ? 'good' : 'twist',
+        );
+      }
+
+      if (isAuthority) {
+        this.checkAllPenyusupJailed();
+      }
+      return;
+    }
+
+    if (pkt.kind === 'pickpocket_silent') {
+      // CRITICAL "ACT NORMAL" TWIST: Silently sync stolen key — ZERO popup, ZERO SFX, ZERO alarm to the WO!
+      const woId = pkt.woId ?? '';
+      if (woId === localId) {
+        this.localHasJailKey = false;
+        this.localRig?.setJailKeyVisible(false);
+        // INTENTIONALLY SILENT! WO receives ZERO toast, ZERO popup, ZERO sound!
+      } else {
+        const woRp = this.remotePlayers.get(woId);
+        if (woRp) {
+          woRp.hasJailKey = false;
+          woRp.rig.setJailKeyVisible(false);
+        }
+      }
+      const thief = this.remotePlayers.get(pkt.actorId);
+      if (thief) thief.hasStolenKey = true;
+      return;
+    }
+
+    if (pkt.kind === 'key_respawn') {
+      const woId = pkt.woId ?? pkt.actorId;
+      if (woId === localId) {
+        this.localHasJailKey = true;
+        this.localRig?.setJailKeyVisible(true);
+      } else {
+        const woRp = this.remotePlayers.get(woId);
+        if (woRp) {
+          woRp.hasJailKey = true;
+          woRp.rig.setJailKeyVisible(true);
+        }
+      }
+      return;
+    }
+
+    if (pkt.kind === 'gate_unlock') {
+      this.sound.playPadlockOpen();
+      this.posSatpamGateOpen = true;
+      this.posSatpamGateAutoCloseTimer = 4.5;
+      this.posSatpam?.setGateOpen(true);
+
+      const rescuerStat = this.statsMap.get(pkt.actorId);
+      if (rescuerStat) rescuerStat.rescuesMade += 1;
+      const thief = this.remotePlayers.get(pkt.actorId);
+      if (thief) thief.hasStolenKey = false;
+
+      // Schedule 10-second belt key respawn on any WO whose key was stolen!
+      if (this.localRole === 'wo' && !this.localHasJailKey) {
+        this.localKeyRespawnTimer = 10.0;
+      }
+      for (const rp of this.remotePlayers.values()) {
+        if (rp.role === 'wo' && !rp.hasJailKey) {
+          rp.keyRespawnTimer = 10.0;
+        }
+      }
+
+      const rel = this.posSatpam?.config.releasePosition ?? POS_SATPAM_RELEASE_POS;
+      const ids = pkt.rescuedIds ?? [];
+      for (const rid of ids) {
+        if (rid === localId && this.localPrisonerStatus === 'JAILED') {
+          this.localPrisonerStatus = 'FREE';
+          this.localIsCaught = false;
+          this.localGrabImmunityTimer = 2.5;
+          this.localSpeedBoostTimer = 1.5;
+          this.syncLocalVisibleHeldProp();
+          this.callbacks.onLocalTeleport(rel.x, rel.z, Math.PI / 2);
+          this.callbacks.onToast('🔓 BEBAS! Rekanmu membuka gembok Pos Satpam dengan kunci curian!', 'good');
+        } else {
+          const rp = this.remotePlayers.get(rid);
+          if (rp && rp.prisonerStatus === 'JAILED') {
+            rp.prisonerStatus = 'FREE';
+            rp.isCaught = false;
+            rp.grabImmunityTimer = 2.5;
+            rp.targetX = rel.x;
+            rp.targetZ = rel.z;
+            rp.rig.root.position.set(rel.x, 0, rel.z);
+            this.emotes.spawnBubble('🔓 BEBAS!!', 'good', rp.rig.root, 2.5);
+          }
+        }
+      }
+      this.pendingAllJailedTimer = 0;
+
+      if (pkt.actorId === localId) {
+        this.callbacks.onToast('🔓 Gembok Pos Satpam terbuka! Semua rekan bebas!', 'good');
+      } else if (!ids.includes(localId)) {
+        this.callbacks.onToast('🚨 POS SATPAM DIBUKA! Tahanan kabur!', 'twist');
+      }
+      return;
+    }
+
+    if (pkt.kind === 'lockpick_escape') {
+      const targetId = pkt.targetId ?? pkt.actorId;
+      this.sound.playPadlockOpen();
+      this.posSatpamGateOpen = true;
+      this.posSatpamGateAutoCloseTimer = 4.5;
+      this.posSatpam?.setGateOpen(true);
+
+      const rel = this.posSatpam?.config.releasePosition ?? POS_SATPAM_RELEASE_POS;
+      if (targetId === localId) {
+        this.localPrisonerStatus = 'FREE';
+        this.localIsCaught = false;
+        this.localGrabImmunityTimer = 2.5;
+        this.localSpeedBoostTimer = 2.0;
+        this.syncLocalVisibleHeldProp();
+        this.callbacks.onLocalTeleport(rel.x, rel.z, Math.PI / 2);
+        if (this.localRig) {
+          this.vfx.spawnComicPopup('🍢 BURONAN!', 'gold', this.localRig.root.position);
+        }
+        this.callbacks.onToast(
+          '🍢 GEMBOK JEBOL! Status: BURONAN (Kesempatan Terakhir!) — Lanjutkan misi!',
+          'good',
+        );
+      } else {
+        const rp = this.remotePlayers.get(targetId);
+        if (rp) {
+          rp.prisonerStatus = 'FREE';
+          rp.isCaught = false;
+          rp.grabImmunityTimer = 2.5;
+          rp.targetX = rel.x;
+          rp.targetZ = rel.z;
+          rp.rig.root.position.set(rel.x, 0, rel.z);
+          this.emotes.spawnBubble('🍢 KABUR PAKAI TUSUK SATE!', 'good', rp.rig.root, 2.8);
+        }
+        this.callbacks.onToast('🚨 Tahanan membobol gembok Pos Satpam pakai Tusuk Sate!', 'twist');
+      }
+      this.pendingAllJailedTimer = 0;
+      return;
+    }
+
+    if (pkt.kind === 'gate_bang') {
+      this.posSatpam?.triggerGateBang();
+      const rp = this.remotePlayers.get(pkt.actorId);
+      if (rp) {
+        this.emotes.spawnBubble('💥 WOY BUKAIN DONG!!', 'warn', rp.rig.root, 2.2);
+      }
+    }
+  }
+
+  private applyRescueAction(pkt: MpRescueActionPacket): void {
+    this.applyJailAction({
+      kind: 'gate_unlock',
+      actorId: pkt.rescuerId,
+      rescuedIds: pkt.rescuedIds,
+    });
   }
 
   private applyEscapeAction(pkt: MpEscapeActionPacket): void {
@@ -2812,18 +3594,31 @@ export class MultiplayerMatchController {
   private areAllPenyusupCurrentlyJailed(): boolean {
     let totalPenyusup = 0;
     let jailedPenyusup = 0;
+    let loneTimesJailed = 0;
 
     if (this.localRole === 'penyusup') {
       totalPenyusup++;
-      if (this.localIsCaught) jailedPenyusup++;
+      if (this.localPrisonerStatus === 'JAILED') {
+        jailedPenyusup++;
+        loneTimesJailed = this.localTimesJailed;
+      }
     }
     for (const rp of this.remotePlayers.values()) {
       if (rp.role === 'penyusup') {
         totalPenyusup++;
-        if (rp.isCaught) jailedPenyusup++;
+        if (rp.prisonerStatus === 'JAILED') {
+          jailedPenyusup++;
+          loneTimesJailed = rp.timesJailed;
+        }
       }
     }
-    return totalPenyusup > 0 && jailedPenyusup >= totalPenyusup;
+    if (totalPenyusup === 0) return false;
+    // Stage 3 rule: In 1v1 / Solo Practice (only 1 Penyusup), NEVER end on 1st capture — require 2nd lock-in!
+    if (totalPenyusup === 1) {
+      return jailedPenyusup >= 1 && loneTimesJailed >= 2;
+    }
+    // Stage 2 rule: In 2+ Penyusup multiplayer, WO wins ONLY when ALL active Penyusup are simultaneously JAILED!
+    return jailedPenyusup >= totalPenyusup;
   }
 
   private checkAllPenyusupJailed(): void {
@@ -2957,16 +3752,21 @@ export class MultiplayerMatchController {
         alertState: 'patrol',
         windupTimer: 0,
         loseSightTimer: 0,
+        stunTimer: 0,
+        investigateJailTimer: 0,
       });
     }
   }
 
   private updatePracticeBots(dt: number, localPos: THREE.Vector3): void {
+    const dropPos = this.posSatpam?.config.dropOffPosition ?? POS_SATPAM_DROPOFF_POS;
+
     for (const bot of this.practiceBots) {
       const rp = this.remotePlayers.get(bot.id);
-      if (!rp || rp.isCaught || rp.escaped) continue;
+      if (!rp || rp.prisonerStatus !== 'FREE' || rp.escaped) continue;
 
       if (bot.whistleCd > 0) bot.whistleCd = Math.max(0, bot.whistleCd - dt);
+      if (bot.investigateJailTimer > 0) bot.investigateJailTimer = Math.max(0, bot.investigateJailTimer - dt);
 
       const pos = rp.rig.root.position;
       const wp = bot.waypoints[bot.wpIdx];
@@ -2974,8 +3774,84 @@ export class MultiplayerMatchController {
       let targetZ = wp.z;
       let speed = bot.role === 'wo' ? 2.45 : MP_NPC_MIMIC_SPEED + 0.35;
 
-      // Practice WO: Fair Alert -> 1.2s Wind-up ("HEH! MENCURIGAKAN!") -> Chase -> 1.8m Catch!
-      if (bot.role === 'wo' && this.localRole === 'penyusup' && !this.localIsCaught) {
+      // Practice WO Stunned after player breaks free via MERONTA!
+      if (bot.role === 'wo' && bot.alertState === 'stunned') {
+        bot.stunTimer = Math.max(0, bot.stunTimer - dt);
+        rp.targetX = pos.x;
+        rp.targetZ = pos.z;
+        rp.animState = 'stunned';
+        if (bot.stunTimer <= 0) {
+          bot.alertState = 'patrol';
+          rp.stunUntil = 0;
+        }
+        continue;
+      }
+
+      // Practice WO Carrying player via A* at 75% speed (2.25 m/s) straight to Pos Satpam drop-off!
+      if (bot.role === 'wo' && bot.alertState === 'carrying') {
+        if (this.localPrisonerStatus !== 'CARRIED' || this.localCarriedById !== bot.id) {
+          bot.alertState = 'patrol';
+          continue;
+        }
+        const distToDrop = Math.hypot(pos.x - dropPos.x, pos.z - dropPos.z);
+        if (distToDrop <= 1.7) {
+          // Arrived at Pos Satpam! Lock player inside and resume patrolling away!
+          bot.alertState = 'patrol';
+          bot.wpIdx = 0;
+          bot.waitTimer = 0.25;
+          bot.whistleCd = 4.0;
+          bot.navigator.reset();
+          this.applyJailAction({
+            kind: 'lock_in',
+            actorId: bot.id,
+            targetId: this.sync.getLocalPlayerId(),
+            woId: bot.id,
+            timesJailed: this.localTimesJailed + 1,
+          });
+          continue;
+        }
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        bot.navigator.computeSteering(
+          this.pathfinder,
+          bot.id,
+          pos.x,
+          pos.z,
+          dropPos.x,
+          dropPos.z,
+          2.25, // 75% carry speed!
+          dt,
+          this.neighborsScratch,
+          this.steerScratch,
+          0.75,
+        );
+        const res = this.collision.resolveCircle(
+          pos.x + this.steerScratch.x * dt,
+          pos.z + this.steerScratch.z * dt,
+          0.38,
+          this.colScratch,
+        );
+        clampOutsidePelaminan(res);
+        rp.targetX = res.x;
+        rp.targetZ = res.z;
+        rp.targetRotY = rotateNpcWithDeadzone(
+          rp.rig.root.rotation.y,
+          res.x - prevX,
+          res.z - prevZ,
+          dt,
+          8.0,
+        );
+        rp.animState = 'carrying';
+        continue;
+      }
+
+      // Practice WO: Fair Alert -> 1.2s Wind-up -> Chase -> 1.8m Grab & Carry!
+      if (
+        bot.role === 'wo' &&
+        this.localRole === 'penyusup' &&
+        this.localPrisonerStatus === 'FREE' &&
+        this.localGrabImmunityTimer <= 0.05
+      ) {
         const dx = localPos.x - pos.x;
         const dz = localPos.z - pos.z;
         const distToPlayer = Math.hypot(dx, dz);
@@ -2992,9 +3868,12 @@ export class MultiplayerMatchController {
             this.sound.playAlert();
             this.emotes.spawnBubble('⚠️ HEH! MENCURIGAKAN!', 'alert', rp.rig.root, 2.2);
             this.callbacks.onToast('⚠️ Staff WO curiga padamu! Lari atau aktifkan Jalan Santai [C]!', 'twist');
+          } else if (bot.investigateJailTimer > 0) {
+            targetX = dropPos.x;
+            targetZ = dropPos.z;
+            speed = 2.75;
           }
         } else if (bot.alertState === 'windup') {
-          // Turn toward player during 1.2s reaction wind-up so player gets a fair head start!
           bot.windupTimer -= dt;
           rp.targetX = pos.x;
           rp.targetZ = pos.z;
@@ -3009,11 +3888,12 @@ export class MultiplayerMatchController {
             bot.loseSightTimer = 0;
             targetX = localPos.x;
             targetZ = localPos.z;
-            speed = 3.35; // Exciting chase! Player can sprint (6.05 m/s) & weave through chairs!
+            speed = 3.35;
 
             if (distToPlayer <= 1.8 && bot.whistleCd <= 0) {
               bot.whistleCd = 5.5;
-              bot.alertState = 'patrol';
+              bot.alertState = 'carrying';
+              bot.navigator.reset();
               this.applyWhistleAction({
                 woId: bot.id,
                 hitKind: 'player',
@@ -3032,6 +3912,11 @@ export class MultiplayerMatchController {
             }
           }
         }
+      } else if (bot.role === 'wo' && bot.investigateJailTimer > 0) {
+        // Player missed Tusuk Sate lockpick inside jail -> WO rushes back to Pos Satpam!
+        targetX = dropPos.x;
+        targetZ = dropPos.z;
+        speed = 2.75;
       }
 
       // Practice Penyusup bots complete tasks slowly when local player is Staff WO
@@ -3128,6 +4013,20 @@ export class MultiplayerMatchController {
     this.mcEventRemaining = 0;
     this.nextMcCooldown = 32;
     this.localIsCaught = false;
+    this.localPrisonerStatus = 'FREE';
+    this.localTimesJailed = 0;
+    this.localCarriedById = null;
+    this.localCarryingTargetId = null;
+    this.localStrugglePct = 0;
+    this.localHasStolenKey = false;
+    this.localHasJailKey = true;
+    this.localKeyRespawnTimer = 0;
+    this.localSpeedBoostTimer = 0;
+    this.localGrabImmunityTimer = 0;
+    this.woNoisePingTimer = 0;
+    this.gateBangCooldown = 0;
+    this.posSatpamGateOpen = false;
+    this.posSatpamGateAutoCloseTimer = 0;
     this.localCatchGraceTimer = 0;
     this.pendingAllJailedTimer = 0;
     this.woDangerIntensity = 0;
@@ -3278,6 +4177,16 @@ export class MultiplayerMatchController {
       targetRotY: 0,
       animState: 'idle',
       isCaught: false,
+      prisonerStatus: 'FREE',
+      timesJailed: 0,
+      carriedById: null,
+      carryingTargetId: null,
+      hasStolenKey: false,
+      strugglePct: 0,
+      hasJailKey: assign.role === 'wo',
+      keyRespawnTimer: 0,
+      stunUntil: 0,
+      grabImmunityTimer: 0,
       isMimic: false,
       escaped: false,
       initialized: false,

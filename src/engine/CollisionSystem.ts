@@ -221,8 +221,16 @@ export class CollisionSystem {
 
     for (let i = 0; i < this.boxes.length; i++) {
       const box = this.boxes[i];
-      // Low chairs, velvet ropes, and parked motorcycles don't block eye-level line of sight
-      if (box.tag === 'chairs' || box.tag === 'vip_rope' || box.tag === 'motorcycle') continue;
+      // Low chairs, velvet ropes, parked motorcycles, and glass/barred Pos Satpam cell don't block eye-level line of sight
+      if (
+        box.tag === 'chairs' ||
+        box.tag === 'vip_rope' ||
+        box.tag === 'motorcycle' ||
+        box.tag === 'jail_wall' ||
+        box.tag === 'jail_gate'
+      ) {
+        continue;
+      }
 
       if (this.segmentIntersectsAABB(ax, az, dx, dz, box)) {
         return false;

@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.2.0-beta';
+export const APP_VERSION = 'v1.3.0-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,28 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Pos Satpam Carry-to-Jail, Copet Kunci & Congkel Gembok',
+    titleEn: 'Pos Satpam Carry-to-Jail, Silent Key Pickpocket & Solo Lockpick',
+    itemsId: [
+      'Sel tahanan fisik POS SATPAM KONDANGAN lengkap dengan pagar kaca, bangku, papan kayu menyala, & gerbang gembok animasi.',
+      'Tangkap WO tidak langsung Game Over: Penyusup digendong ke Pos Satpam (WO melambat 75%) dan bisa MERONTA! sampai lepas.',
+      'Bantuan teman: lempar Gelas Es Sirup atau Piring Makanan ke WO yang sedang menggendong untuk langsung melumpuhkan WO 2,5 detik.',
+      'Multiplayer (2+ Penyusup): curi kunci dari sabuk belakang WO secara diam-diam (COPET KUNCI) tanpa notifikasi ke WO untuk membebaskan tahanan.',
+      'Solo Story & 1v1: tahanan pertama punya kesempatan kedua lewat minigame timing 3-tahap CONGKEL GEMBOK (Tusuk Sate) untuk kabur sebagai BURONAN.',
+      'Sinkronisasi Supabase Realtime Broadcast murni (tanpa write DB) untuk status gendong, kunci sabuk, gembok, & ping suara salah congkel.',
+    ],
+    itemsEn: [
+      'Physical POS SATPAM KONDANGAN holding cell with glass-and-bar walls, bench, glowing wooden signboards & animated padlock gate.',
+      'No instant Game Over on WO catch: Penyusup is carried toward Pos Satpam (WO slowed to 75%) with rapid-tap MERONTA! wiggle escape.',
+      'Teammate Rescue Assist: splash Es Sirup or throw a Food Plate at a carrying WO to stun them for 2.5s and drop your teammate.',
+      'Multiplayer (2+ Penyusup): silently pickpocket the gleaming key ring from behind a WO belt (COPET KUNCI) with zero alert to the WO.',
+      'Solo Story & 1v1: first lock-in opens a 3-stage timing skill-check (CONGKEL GEMBOK) to break out as BURONAN; loud KLANG! alerts WO on miss.',
+      'Lightweight Supabase Realtime Broadcast sync (zero DB writes) for carry/jail states, belt key, padlock gate & lockpick noise pings.',
+    ],
+  },
+  {
+    version: 'v1.2.0-beta',
     date: 'Desember 2026',
     titleId: 'Mobile Landscape Polish, Ikon SVG & Keramaian 4-Zona',
     titleEn: 'Mobile Landscape Polish, SVG Icons & 4-Zone Crowd',

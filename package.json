@@ -1,7 +1,7 @@
 {
   "name": "play-it-cool",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.3.0",
   "type": "module",
   "description": "Play It Cool: Misi Kondangan — Stylized 3D social-stealth comedy game",
   "scripts": {

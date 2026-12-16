@@ -132,6 +132,10 @@ export class MainMenuOverlay {
           <button type="button" class="tactile-btn menu-mode-pill" data-act="modes">
             🗺️ <span>${lang === 'id' ? 'Pilih Mode' : 'Game Modes'}</span>
           </button>
+          <button type="button" class="menu-version-pill" data-act="changelog" title="${lang === 'id' ? 'Lihat Catatan Update' : 'View Changelog'}">
+            <span class="menu-version-dot"></span>
+            <span>${APP_VERSION}</span>
+          </button>
         </div>
 
         <div class="menu-corner-right">
@@ -170,11 +174,6 @@ export class MainMenuOverlay {
           <button type="button" class="menu-record-chip clickable-chip" data-act="endings">${tr.endingsBadge(endingsCount)}</button>
         </div>
       </div>
-
-      <button type="button" class="menu-version-pill" data-act="changelog" title="${lang === 'id' ? 'Catatan Update' : 'Changelog'}">
-        <span class="menu-version-dot"></span>
-        <span>${APP_VERSION}</span>
-      </button>
     `;
 
     this.menuEl.querySelector('[data-act="fullscreen"]')?.addEventListener('click', () => {

@@ -27,18 +27,21 @@ export interface CharacterJoints {
   rightHip: THREE.Group;
   rightKnee: THREE.Group;
   heldItemSocket: THREE.Group;
+  carrySocket: THREE.Group;
 }
 
 export interface CharacterRig extends CharacterJoints {
   role: CharacterRole;
   displayName: string;
   contactShadow: THREE.Mesh;
+  keyRingMesh: THREE.Group | null;
   emoteProps: {
     phone: THREE.Group;
     fan: THREE.Group;
     plate: THREE.Group;
   };
   setBodyVisible(visible: boolean): void;
+  setJailKeyVisible(visible: boolean): void;
   clearHeldItem(): void;
 }
 
@@ -599,6 +602,43 @@ export function createCharacter(
   }
   hips.add(batchStaticGroup(hipsRaw, { castShadow: true, receiveShadow: true }));
 
+  // Visible gleaming golden Jail Key Ring on the REAR-RIGHT BELT of every Staff WO!
+  let keyRingMesh: THREE.Group | null = null;
+  if (role === 'wo_staff') {
+    const kr = new THREE.Group();
+    kr.name = 'wo_jail_keyring';
+    kr.position.set(0.19, 0.01, -0.21);
+
+    const keyGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd84d,
+      emissive: 0x996200,
+      emissiveIntensity: 0.42,
+      roughness: 0.2,
+      metalness: 0.85,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 16), keyGoldMat);
+    kr.add(ring);
+
+    for (let k = 0; k < 2; k++) {
+      const keyGroup = new THREE.Group();
+      keyGroup.position.set((k - 0.5) * 0.04, -0.055, k * 0.015);
+      keyGroup.rotation.z = (k === 0 ? 0.22 : -0.24);
+
+      const bow = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.008, 6, 10), keyGoldMat);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.095, 0.01), keyGoldMat);
+      blade.position.y = -0.06;
+      const tooth1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.01), keyGoldMat);
+      tooth1.position.set(0.014, -0.085, 0);
+      const tooth2 = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.012, 0.01), keyGoldMat);
+      tooth2.position.set(0.012, -0.105, 0);
+      keyGroup.add(bow, blade, tooth1, tooth2);
+      kr.add(keyGroup);
+    }
+
+    hips.add(kr);
+    keyRingMesh = kr;
+  }
+
   // Spine / Torso Pivot (child of Hips at y = 0.04)
   const torso = new THREE.Group();
   torso.name = 'spine_torso';
@@ -688,6 +728,12 @@ export function createCharacter(
   heldItemSocket.position.set(0, -0.175, 0.065);
   rightArmRig.elbow.add(heldItemSocket);
 
+  // Shoulder/overhead carry socket for carrying caught Penyusup!
+  const carrySocket = new THREE.Group();
+  carrySocket.name = 'wo_carry_socket';
+  carrySocket.position.set(0.12, 0.62, 0.04);
+  torso.add(carrySocket);
+
   const emoteProps = getEmoteProps();
   emoteProps.phone.visible = false;
   emoteProps.phone.position.set(0.01, -0.16, 0.065);
@@ -720,12 +766,19 @@ export function createCharacter(
     rightHip: rightLegRig.hip,
     rightKnee: rightLegRig.knee,
     heldItemSocket,
+    carrySocket,
     contactShadow,
+    keyRingMesh,
     emoteProps,
     setBodyVisible(visible: boolean) {
       bodyPivot.visible = visible;
       contactShadow.visible = visible;
       heldItemSocket.visible = visible;
+    },
+    setJailKeyVisible(visible: boolean) {
+      if (keyRingMesh) {
+        keyRingMesh.visible = visible;
+      }
     },
     clearHeldItem() {
       for (let i = heldItemSocket.children.length - 1; i >= 0; i--) {
@@ -825,7 +878,9 @@ export class CharacterAnimator {
     const blend = 1 - Math.exp(-13 * clampedDt);
 
     let bodyY = 0;
+    let bodyRotX = 0;
     let bodyRotY = 0;
+    let bodyRotZ = 0;
     let spineX = 0;
     let spineY = 0;
     let spineZ = 0;
@@ -1096,6 +1151,76 @@ export class CharacterAnimator {
         rElZ = -0.25;
         break;
       }
+
+      case 'carried': {
+        // Hilarious horizontal kicking & flailing over WO's shoulder!
+        const flail = t * 19.5;
+        const kick = Math.sin(flail);
+        bodyY = 0.04 + Math.abs(Math.cos(flail * 0.5)) * 0.04;
+        bodyRotX = 1.48;
+        bodyRotZ = Math.sin(flail * 0.55) * 0.16;
+        spineX = 0.14 + Math.sin(flail * 0.7) * 0.18;
+        spineZ = Math.cos(flail * 0.65) * 0.14;
+        headX = -0.35 + Math.sin(flail * 0.8) * 0.22;
+        headY = Math.sin(flail * 0.5) * 0.35;
+
+        lHipX = -0.35 + kick * 0.85;
+        lKneeX = 0.45 + Math.max(0, kick) * 0.95;
+        rHipX = -0.35 - kick * 0.85;
+        rKneeX = 0.45 + Math.max(0, -kick) * 0.95;
+
+        lShX = -1.6 + kick * 0.7;
+        lShZ = -0.55 - Math.cos(flail) * 0.25;
+        lElX = -0.75;
+        rShX = -1.6 - kick * 0.7;
+        rShZ = 0.55 + Math.cos(flail) * 0.25;
+        rElX = -0.75;
+        break;
+      }
+
+      case 'carrying': {
+        // Heavy WO carry stride with arms raised supporting the prisoner on shoulder!
+        const p = t * 7.2;
+        const sw = Math.sin(p);
+        const lLift = Math.max(0, sw);
+        const rLift = Math.max(0, -sw);
+        bodyY = Math.abs(Math.cos(p)) * 0.03;
+        spineX = 0.11;
+        spineZ = -0.06 + sw * 0.05;
+        headY = sw * 0.05;
+
+        lHipX = -sw * 0.48;
+        lKneeX = 0.12 + lLift * 0.68;
+        rHipX = sw * 0.48;
+        rKneeX = 0.12 + rLift * 0.68;
+
+        lShX = -2.25;
+        lShZ = -0.28;
+        lElX = -0.65;
+        rShX = -2.35;
+        rShZ = 0.24;
+        rElX = -0.58;
+        break;
+      }
+
+      case 'stunned': {
+        // Dazed wobble holding head ("AW! LICIN BANGET!")
+        const wob = t * 8.5;
+        bodyY = -0.03 + Math.sin(wob * 0.5) * 0.015;
+        spineX = -0.1 + Math.sin(wob) * 0.08;
+        spineZ = Math.cos(wob * 0.75) * 0.18;
+        headX = -0.18;
+        headY = Math.sin(wob * 0.9) * 0.34;
+        headZ = Math.cos(wob * 0.9) * 0.18;
+
+        lShX = -1.85;
+        lShZ = -0.32;
+        lElX = -1.15;
+        rShX = -1.85;
+        rShZ = 0.32;
+        rElX = -1.15;
+        break;
+      }
     }
 
     // Seated override: bends Hips & Knees naturally on wedding chairs!
@@ -1136,7 +1261,15 @@ export class CharacterAnimator {
     } = this.rig;
 
     bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, bodyY, blend);
+    bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, bodyRotX, blend);
     bodyPivot.rotation.y = THREE.MathUtils.lerp(bodyPivot.rotation.y, bodyRotY, blend);
+    bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, bodyRotZ, blend);
+
+    if (this.rig.keyRingMesh && this.rig.keyRingMesh.visible) {
+      const moving = this.state === 'walk' || this.state === 'panic' || this.state === 'carrying';
+      this.rig.keyRingMesh.rotation.z = Math.sin(t * (moving ? 10.5 : 2.2)) * (moving ? 0.22 : 0.05);
+      this.rig.keyRingMesh.rotation.x = Math.cos(t * (moving ? 8.5 : 1.8)) * (moving ? 0.14 : 0.03);
+    }
 
     torso.rotation.x = THREE.MathUtils.lerp(torso.rotation.x, spineX, blend);
     torso.rotation.y = THREE.MathUtils.lerp(torso.rotation.y, spineY, blend);

@@ -4,6 +4,7 @@ import type {
   MapConfig,
   MapPickupPlacement,
   MapZoneConfig,
+  PosSatpamConfig,
 } from '../types/game.types';
 import { createProp } from '../graphics/PropFactory';
 import {
@@ -35,10 +36,21 @@ export interface ZoneMarkerHandle {
   baseScale: number;
 }
 
+export interface PosSatpamHandle {
+  config: PosSatpamConfig;
+  root: THREE.Group;
+  setGateOpen(open: boolean): void;
+  isGateOpen(): boolean;
+  setDropOffVisible(visible: boolean): void;
+  setRescueHighlight(visible: boolean): void;
+  triggerGateBang(): void;
+}
+
 export interface BuiltMap {
   root: THREE.Group;
   pickups: WorldPickupHandle[];
   zoneMarkers: ZoneMarkerHandle[];
+  posSatpam: PosSatpamHandle | null;
   setBlackout(active: boolean): void;
   update(dt: number, elapsed: number): void;
 }
@@ -47,6 +59,46 @@ let cachedSignAtlasTexture: THREE.CanvasTexture | null = null;
 let cachedPapanBungaTexture: THREE.CanvasTexture | null = null;
 let cachedContactBlobTexture: THREE.CanvasTexture | null = null;
 let cachedFuseSignTexture: THREE.CanvasTexture | null = null;
+let cachedPosSatpamSignTexture: THREE.CanvasTexture | null = null;
+
+function getPosSatpamSignTexture(): THREE.CanvasTexture {
+  if (cachedPosSatpamSignTexture) return cachedPosSatpamSignTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Rich carved teak wood + warm glowing gold frame for POS SATPAM KONDANGAN
+    const grad = ctx.createLinearGradient(0, 0, 0, 160);
+    grad.addColorStop(0, '#5d341a');
+    grad.addColorStop(1, '#3b1f0f');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 160);
+
+    ctx.strokeStyle = '#ffd55a';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(10, 10, 492, 140);
+
+    ctx.strokeStyle = 'rgba(255, 232, 158, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(22, 22, 468, 116);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffe57f';
+    ctx.font = '900 50px "Fredoka", "Segoe UI", sans-serif';
+    ctx.fillText('POS SATPAM', 256, 68);
+
+    ctx.fillStyle = '#fff5dc';
+    ctx.font = '800 22px "Nunito", "Segoe UI", sans-serif';
+    ctx.fillText('KONDANGAN • RUANG TAHANAN', 256, 118);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  cachedPosSatpamSignTexture = tex;
+  return tex;
+}
 
 function getContactBlobTexture(): THREE.CanvasTexture {
   if (cachedContactBlobTexture) return cachedContactBlobTexture;
@@ -480,6 +532,11 @@ export class MapBuilder {
     // 7. Build 2-DC InstancedMesh pulsing glowing floor markers for interactive zones
     const { zoneMarkers, ringInst, discInst } = this.buildZoneMarkers(config, root);
 
+    // 8. Build Physical "POS SATPAM KONDANGAN" Holding Cell (animated swing gate, padlock, bench, lighting, drop-off beacon!)
+    const posSatpamBuild = config.posSatpam
+      ? this.buildPosSatpamCell(config.posSatpam, collision, root)
+      : null;
+
     let blackoutFlag = false;
     const setBlackout = (active: boolean) => {
       blackoutFlag = active;
@@ -555,6 +612,10 @@ export class MapBuilder {
         discMat.opacity = 0.14 + (Math.sin(elapsed * 2.6) + 1) * 0.04;
       }
 
+      if (posSatpamBuild) {
+        posSatpamBuild.update(dt, elapsed);
+      }
+
       if (haloInst && pickups.length > 0) {
         let haloDirty = false;
         for (let i = 0; i < pickups.length; i++) {
@@ -592,7 +653,371 @@ export class MapBuilder {
       }
     };
 
-    return { root, pickups, zoneMarkers, setBlackout, update };
+    return {
+      root,
+      pickups,
+      zoneMarkers,
+      posSatpam: posSatpamBuild ? posSatpamBuild.handle : null,
+      setBlackout,
+      update,
+    };
+  }
+
+  /**
+   * Builds the permanent, well-lit physical "POS SATPAM KONDANGAN" holding cell
+   * near the SW boundary between Parkiran and Dapur Katering, complete with:
+   * - Glass + steel-barred security enclosure, warm interior lantern, wooden holding bench
+   * - Glowing carved wooden signboard "POS SATPAM"
+   * - Animated Swing Gate + gleaming Golden Padlock mesh
+   * - Pulsing golden Drop-Off Zone marker & beacon (visible when Staff WO carries a prisoner)
+   */
+  private buildPosSatpamCell(
+    cfg: PosSatpamConfig,
+    collision: CollisionSystem,
+    root: THREE.Group,
+  ): { handle: PosSatpamHandle; update: (dt: number, elapsed: number) => void } {
+    const group = new THREE.Group();
+    group.name = 'pos_satpam_cell';
+    group.position.set(cfg.center.x, 0, cfg.center.z);
+
+    const halfW = 1.65; // X: -1.65..+1.65 (3.3m)
+    const halfD = 1.45; // Z: -1.45..+1.45 (2.9m)
+    const wallH = 2.55;
+
+    const padMat = new THREE.MeshStandardMaterial({ color: 0x4b4642, roughness: 0.78 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf4c43d, roughness: 0.42 });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x2a313b,
+      roughness: 0.36,
+      metalness: 0.68,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xbfe7f5,
+      transparent: true,
+      opacity: 0.28,
+      roughness: 0.14,
+      metalness: 0.12,
+      depthWrite: false,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.58 });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd24c,
+      emissive: 0x8a5208,
+      emissiveIntensity: 0.35,
+      roughness: 0.22,
+      metalness: 0.82,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a5430, roughness: 0.66 });
+    const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfff1b8 });
+
+    // Raised holding cell floor pad + caution gold border
+    const border = new THREE.Mesh(
+      new RoundedBoxGeometry(halfW * 2 + 0.3, 0.06, halfD * 2 + 0.3, 2, 0.02),
+      stripeMat,
+    );
+    border.position.y = 0.03;
+    border.receiveShadow = true;
+    group.add(border);
+
+    const pad = new THREE.Mesh(
+      new RoundedBoxGeometry(halfW * 2, 0.09, halfD * 2, 2, 0.02),
+      padMat,
+    );
+    pad.position.y = 0.045;
+    pad.receiveShadow = true;
+    group.add(pad);
+
+    // 4 heavy corner posts + 2 gate frame posts on East (+X) side
+    const postCoords: Array<[number, number]> = [
+      [-halfW, -halfD],
+      [halfW, -halfD],
+      [-halfW, halfD],
+      [halfW, halfD],
+      [halfW, -0.76],
+      [halfW, 0.76],
+    ];
+    for (const [px, pz] of postCoords) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.07, wallH, 8), steelMat);
+      post.position.set(px, wallH * 0.5, pz);
+      post.castShadow = true;
+      group.add(post);
+    }
+
+    // Perimeter low knee-wall plinth (N, S, W) + translucent glass walls + vertical steel security bars
+    const kneeH = 0.42;
+    const northKnee = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, kneeH, 0.14), steelMat);
+    northKnee.position.set(0, kneeH * 0.5, -halfD);
+    const southKnee = northKnee.clone();
+    southKnee.position.set(0, kneeH * 0.5, halfD);
+    const westKnee = new THREE.Mesh(new THREE.BoxGeometry(0.14, kneeH, halfD * 2), steelMat);
+    westKnee.position.set(-halfW, kneeH * 0.5, 0);
+    group.add(northKnee, southKnee, westKnee);
+
+    // Glass wall panes (N, S, W + E side wings flanking the 1.52m gate!)
+    const glassH = wallH - kneeH - 0.1;
+    const glassY = kneeH + glassH * 0.5;
+    const northGlass = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 - 0.12, glassH, 0.05), glassMat);
+    northGlass.position.set(0, glassY, -halfD);
+    const southGlass = northGlass.clone();
+    southGlass.position.set(0, glassY, halfD);
+    const westGlass = new THREE.Mesh(new THREE.BoxGeometry(0.05, glassH, halfD * 2 - 0.12), glassMat);
+    westGlass.position.set(-halfW, glassY, 0);
+    group.add(northGlass, southGlass, westGlass);
+
+    for (const side of [-1, 1]) {
+      const wingLen = halfD - 0.76;
+      const wingZ = side * (0.76 + wingLen * 0.5);
+      const wingKnee = new THREE.Mesh(new THREE.BoxGeometry(0.14, kneeH, wingLen), steelMat);
+      wingKnee.position.set(halfW, kneeH * 0.5, wingZ);
+      const wingGlass = new THREE.Mesh(new THREE.BoxGeometry(0.05, glassH, wingLen - 0.06), glassMat);
+      wingGlass.position.set(halfW, glassY, wingZ);
+      group.add(wingKnee, wingGlass);
+    }
+
+    // Vertical steel bars along N, S, W walls for unmistakable holding-cell silhouette
+    const barGeo = new THREE.CylinderGeometry(0.022, 0.022, glassH, 6);
+    for (let x = -halfW + 0.36; x <= halfW - 0.35; x += 0.36) {
+      const bn = new THREE.Mesh(barGeo, steelMat);
+      bn.position.set(x, glassY, -halfD);
+      const bs = new THREE.Mesh(barGeo, steelMat);
+      bs.position.set(x, glassY, halfD);
+      group.add(bn, bs);
+    }
+    for (let z = -halfD + 0.36; z <= halfD - 0.35; z += 0.36) {
+      const bw = new THREE.Mesh(barGeo, steelMat);
+      bw.position.set(-halfW, glassY, z);
+      group.add(bw);
+    }
+
+    // Wooden Holding Bench neatly along the interior West wall!
+    const benchSeat = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.08, 1.75, 2, 0.02), woodMat);
+    benchSeat.position.set(-halfW + 0.34, 0.48, 0);
+    benchSeat.castShadow = true;
+    group.add(benchSeat);
+    for (const bz of [-0.68, 0.68]) {
+      const bLeg = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.44, 0.08), steelMat);
+      bLeg.position.set(-halfW + 0.34, 0.24, bz);
+      group.add(bLeg);
+    }
+
+    // Pitched roof canopy + warm interior ceiling lantern + PointLight so cell is ALWAYS well-lit!
+    const roof = new THREE.Mesh(
+      new RoundedBoxGeometry(halfW * 2 + 0.5, 0.18, halfD * 2 + 0.5, 2, 0.04),
+      roofMat,
+    );
+    roof.position.y = wallH + 0.08;
+    roof.castShadow = true;
+    group.add(roof);
+
+    const roofTrim = new THREE.Mesh(
+      new RoundedBoxGeometry(halfW * 2 + 0.56, 0.07, halfD * 2 + 0.56, 2, 0.02),
+      goldMat,
+    );
+    roofTrim.position.y = wallH + 0.19;
+    group.add(roofTrim);
+
+    const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), lampBulbMat);
+    lantern.position.set(0, wallH - 0.16, 0);
+    group.add(lantern);
+
+    const cellLight = new THREE.PointLight(0xffe19c, 4.2, 10.5, 1.5);
+    cellLight.position.set(0, wallH - 0.3, 0);
+    cellLight.castShadow = false;
+    group.add(cellLight);
+
+    // Clear Glowing Wooden Signboard "POS SATPAM" on East (front) & South (Parkiran-facing) faces!
+    const signTex = getPosSatpamSignTexture();
+    const signFaceMat = new THREE.MeshBasicMaterial({ map: signTex });
+    const signFrameMat = new THREE.MeshStandardMaterial({ color: 0x3b1f0f, roughness: 0.55 });
+    const signMats = [signFrameMat, signFrameMat, signFrameMat, signFrameMat, signFaceMat, signFaceMat];
+
+    const eastSign = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.72, 0.1), signMats);
+    eastSign.position.set(halfW + 0.14, wallH + 0.58, 0);
+    eastSign.rotation.y = Math.PI / 2;
+    group.add(eastSign);
+
+    const southSign = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.72, 0.1), signMats);
+    southSign.position.set(0, wallH + 0.58, halfD + 0.14);
+    group.add(southSign);
+
+    // ANIMATED SWING GATE (hinged at East-North gate post: x = +halfW, z = -0.76) + GOLDEN PADLOCK MESH!
+    const gatePivot = new THREE.Group();
+    gatePivot.name = 'pos_satpam_gate_pivot';
+    gatePivot.position.set(halfW, 0, -0.76);
+
+    const gateWidth = 1.52;
+    const gateH = wallH - 0.14;
+    const gateFrameTop = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, gateWidth), steelMat);
+    gateFrameTop.position.set(0, gateH, gateWidth * 0.5);
+    const gateFrameBot = gateFrameTop.clone();
+    gateFrameBot.position.set(0, 0.12, gateWidth * 0.5);
+    const gateFrameMid = gateFrameTop.clone();
+    gateFrameMid.position.set(0, 1.15, gateWidth * 0.5);
+    const gateEndPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, gateH, 8), steelMat);
+    gateEndPost.position.set(0, gateH * 0.5 + 0.05, gateWidth - 0.04);
+    gatePivot.add(gateFrameTop, gateFrameBot, gateFrameMid, gateEndPost);
+
+    for (let gz = 0.22; gz < gateWidth - 0.14; gz += 0.26) {
+      const gBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, gateH - 0.14, 6), steelMat);
+      gBar.position.set(0, gateH * 0.5 + 0.06, gz);
+      gatePivot.add(gBar);
+    }
+
+    // Gleaming Oversized Golden Padlock Mesh right on the gate latch!
+    const padlockGroup = new THREE.Group();
+    padlockGroup.name = 'pos_satpam_padlock';
+    padlockGroup.position.set(0.09, 1.12, gateWidth - 0.14);
+    const lockBody = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.24, 0.2, 2, 0.03), goldMat);
+    const lockShackle = new THREE.Mesh(
+      new THREE.TorusGeometry(0.075, 0.022, 8, 14, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0xe6ecf2, roughness: 0.22, metalness: 0.85 }),
+    );
+    lockShackle.rotation.y = Math.PI / 2;
+    lockShackle.position.y = 0.13;
+    const keyhole = new THREE.Mesh(
+      new THREE.BoxGeometry(0.125, 0.07, 0.035),
+      new THREE.MeshBasicMaterial({ color: 0x24140a }),
+    );
+    keyhole.position.y = -0.02;
+    padlockGroup.add(lockBody, lockShackle, keyhole);
+    gatePivot.add(padlockGroup);
+    group.add(gatePivot);
+
+    // DROP-OFF ZONE MARKER right in front of the Pos Satpam gate (visible to Staff WO when carrying!)
+    const dropOffGroup = new THREE.Group();
+    dropOffGroup.position.set(
+      cfg.dropOffPosition.x - cfg.center.x,
+      0,
+      cfg.dropOffPosition.z - cfg.center.z,
+    );
+    dropOffGroup.visible = false;
+
+    const dropRingGeo = new THREE.RingGeometry(1.05, 1.45, 32);
+    dropRingGeo.rotateX(-Math.PI / 2);
+    const dropRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffd24c,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const dropRing = new THREE.Mesh(dropRingGeo, dropRingMat);
+    dropRing.position.y = 0.05;
+    dropOffGroup.add(dropRing);
+
+    const dropBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 1.25, 6.5, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd85a,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    dropBeam.position.y = 3.25;
+    dropOffGroup.add(dropBeam);
+
+    const dropDiamond = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xffd65a,
+        emissive: 0xffa812,
+        emissiveIntensity: 0.7,
+        roughness: 0.22,
+        metalness: 0.65,
+      }),
+    );
+    dropDiamond.position.y = 2.45;
+    dropOffGroup.add(dropDiamond);
+    group.add(dropOffGroup);
+
+    // Rescue / Unlock pulsing mint ring outside the gate when a prisoner is inside
+    const rescueRingGeo = new THREE.RingGeometry(1.15, 1.48, 32);
+    rescueRingGeo.rotateX(-Math.PI / 2);
+    const rescueRing = new THREE.Mesh(
+      rescueRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x58e68f,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    rescueRing.position.set(
+      cfg.dropOffPosition.x - cfg.center.x,
+      0.045,
+      cfg.dropOffPosition.z - cfg.center.z,
+    );
+    rescueRing.visible = false;
+    group.add(rescueRing);
+
+    root.add(group);
+
+    // Exterior colliders so free players & AI never clip through the holding cell walls!
+    const cx = cfg.center.x;
+    const cz = cfg.center.z;
+    collision.addCenteredBox('pos_satpam_n', cx, cz - halfD, halfW + 0.08, 0.16, 'jail_wall');
+    collision.addCenteredBox('pos_satpam_s', cx, cz + halfD, halfW + 0.08, 0.16, 'jail_wall');
+    collision.addCenteredBox('pos_satpam_w', cx - halfW, cz, 0.18, halfD + 0.08, 'jail_wall');
+    collision.addCenteredBox('pos_satpam_e', cx + halfW, cz, 0.16, halfD + 0.08, 'jail_gate');
+
+    let gateOpen = false;
+    let currentGateAngle = 0;
+    let bangTimer = 0;
+
+    const handle: PosSatpamHandle = {
+      config: cfg,
+      root: group,
+      setGateOpen(open: boolean) {
+        gateOpen = open;
+        padlockGroup.visible = !open;
+      },
+      isGateOpen() {
+        return gateOpen;
+      },
+      setDropOffVisible(visible: boolean) {
+        dropOffGroup.visible = visible;
+      },
+      setRescueHighlight(visible: boolean) {
+        rescueRing.visible = visible;
+      },
+      triggerGateBang() {
+        bangTimer = 0.36;
+      },
+    };
+
+    const update = (dt: number, elapsed: number) => {
+      const targetAngle = gateOpen ? -Math.PI * 0.62 : 0;
+      currentGateAngle = THREE.MathUtils.lerp(
+        currentGateAngle,
+        targetAngle,
+        1 - Math.exp(-8.5 * dt),
+      );
+      let rattle = 0;
+      if (bangTimer > 0) {
+        bangTimer = Math.max(0, bangTimer - dt);
+        rattle = Math.sin(elapsed * 58.0) * 0.085 * (bangTimer / 0.36);
+      }
+      gatePivot.rotation.y = currentGateAngle + rattle;
+
+      if (padlockGroup.visible) {
+        padlockGroup.rotation.z = Math.sin(elapsed * 2.5) * 0.05 + rattle * 3.0;
+      }
+      if (dropOffGroup.visible) {
+        const p = 1 + Math.sin(elapsed * 5.2) * 0.09;
+        dropRing.scale.setScalar(p);
+        dropDiamond.position.y = 2.45 + Math.sin(elapsed * 3.6) * 0.18;
+        dropDiamond.rotation.y = elapsed * 2.6;
+      }
+      if (rescueRing.visible) {
+        rescueRing.scale.setScalar(1 + Math.sin(elapsed * 4.5) * 0.08);
+      }
+    };
+
+    return { handle, update };
   }
 
   private buildWarmSkyDome(root: THREE.Group): void {

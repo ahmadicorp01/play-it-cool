@@ -12,7 +12,12 @@ export type AnimationState =
   | 'nod'
   | 'whistle'
   | 'sit'
-  | 'dance';
+  | 'dance'
+  | 'carried'
+  | 'carrying'
+  | 'stunned';
+
+export type PrisonerStatus = 'FREE' | 'CARRIED' | 'JAILED';
 
 export type EmoteType =
   | 'none'
@@ -128,7 +133,19 @@ export type MapZoneKind =
   | 'reception'
   | 'vip_lounge'
   | 'exit'
-  | 'photo_booth';
+  | 'photo_booth'
+  | 'pos_satpam';
+
+export interface PosSatpamConfig {
+  center: Vec3;
+  interiorBounds: RectBounds;
+  cellSpawn: Vec3;
+  dropOffPosition: Vec3;
+  dropOffRadius: number;
+  gatePosition: Vec3;
+  releasePosition: Vec3;
+  gateFacingYaw: number;
+}
 
 export type HidingSpotKind = 'toilet_booth' | 'curtain_booth' | 'floral_screen';
 
@@ -262,6 +279,7 @@ export interface MapConfig {
   furniture?: MapFurnitureLayout;
   hidingSpots?: HidingSpotConfig[];
   interactables?: WorldInteractableConfig[];
+  posSatpam?: PosSatpamConfig;
   objectives: {
     targetZuppaCount: number;
     targetFoodPlates: number;

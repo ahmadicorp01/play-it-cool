@@ -5,6 +5,7 @@ import type {
   ItemType,
   MapConfig,
   MapZoneConfig,
+  PrisonerStatus,
   Vec3,
   WorldInteractableConfig,
 } from '../types/game.types';
@@ -68,7 +69,10 @@ import { MultiplayerLobby } from '../ui/MultiplayerLobby';
 import {
   MP_NPC_MIMIC_SPEED,
   MultiplayerMatchController,
+  POS_SATPAM_DROPOFF_POS,
+  POS_SATPAM_GATE_POS,
   POS_SATPAM_POS,
+  POS_SATPAM_RELEASE_POS,
 } from '../systems/MultiplayerMatchController';
 
 interface AmbientNpcAgent {
@@ -148,6 +152,8 @@ export class KondanganGameScene {
   private readonly mpController: MultiplayerMatchController;
   private mpModeActive = false;
   private mpRescueProgress = 0;
+  private mpPickpocketTargetId: string | null = null;
+  private mpPickpocketProgress = 0;
   private mpLocalEmoteAnim: TacticalEmoteId | null = null;
   private mpLocalEmoteTimer = 0;
   private mpLastHudRenderKey = '';
@@ -260,6 +266,34 @@ export class KondanganGameScene {
   private lastLookDeltaPitch = 0;
   private readonly holdDuration = 3.0;
   private readonly buffetServeDuration = 1.2;
+
+  // Carry-to-Jail, MERONTA! Struggle & 3-Stage Tusuk Sate Lockpick Escape state (Solo + MP)
+  private soloPrisonerStatus: PrisonerStatus = 'FREE';
+  private soloTimesJailed = 0;
+  private soloStrugglePct = 0;
+  private soloSpeedBoostTimer = 0;
+  private soloGrabImmunityTimer = 0;
+  private soloCarrierWoId: string | null = null;
+  private soloGateAutoCloseTimer = 0;
+  private soloGateBangCooldown = 0;
+  private merontaOverlayEl: HTMLDivElement | null = null;
+  private merontaFillEl: HTMLDivElement | null = null;
+  private merontaPctEl: HTMLSpanElement | null = null;
+  private merontaTapBtnEl: HTMLButtonElement | null = null;
+  private lockpickOverlayEl: HTMLDivElement | null = null;
+  private lockpickCardEl: HTMLDivElement | null = null;
+  private lockpickZoneArcEl: SVGCircleElement | null = null;
+  private lockpickNeedleEl: SVGGElement | null = null;
+  private lockpickPinEls: HTMLSpanElement[] = [];
+  private lockpickActive = false;
+  private lockpickStage = 0;
+  private lockpickNeedleDeg = 0;
+  private lockpickZoneStartDeg = 120;
+  private lockpickZoneSpanDeg = 64;
+  private lockpickFlashTimer = 0;
+  private woBeaconEl: HTMLDivElement | null = null;
+  private woBeaconArrowEl: HTMLSpanElement | null = null;
+  private woBeaconTextEl: HTMLSpanElement | null = null;
 
   // HUD DOM elements + dirty-check caches
   private readonly showPerfDebug: boolean;
@@ -621,6 +655,7 @@ export class KondanganGameScene {
       this.vfx,
       this.sound,
       this.mpSync,
+      this.builtMap.posSatpam,
       {
         onToast: (msg, tone) => this.showToast(msg, tone),
         onCameraShake: (intensity, dur) => this.cameraController.triggerShake(intensity, dur),
@@ -658,8 +693,10 @@ export class KondanganGameScene {
     );
 
     this.mpSync.setCallbacks({
-      onPresenceChange: (players, isHost, dur) =>
-        this.mpLobby.handlePresenceUpdate(players, isHost, dur),
+      onPresenceChange: (players, isHost, dur) => {
+        this.mpLobby.handlePresenceUpdate(players, isHost, dur);
+        this.mpController.handlePresenceRosterUpdate(players);
+      },
       onConnectionStatus: (status, msg) => this.mpLobby.handleConnectionStatus(status, msg),
       onMatchStart: (packet) => {
         this.mpLobby.hide();
@@ -676,6 +713,8 @@ export class KondanganGameScene {
       onRescueAction: (pkt) => this.mpController.handleIncomingRescue(pkt),
       onEscapeAction: (pkt) => this.mpController.handleIncomingEscape(pkt),
       onEmoteAction: (pkt) => this.mpController.handleIncomingEmote(pkt),
+      onJailAction: (pkt) => this.mpController.handleIncomingJailAction(pkt),
+      onLockpickNoisePing: (pkt) => this.mpController.handleIncomingLockpickNoisePing(pkt),
       onMatchEnd: (pkt) => this.mpController.handleIncomingMatchEnd(pkt),
       onReturnToLobby: () => this.handleReturnToMpLobby(),
     });
@@ -706,6 +745,7 @@ export class KondanganGameScene {
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
+    window.addEventListener('keydown', this.handleLockpickKeyDown);
     document.addEventListener('fullscreenchange', this.handleFullscreenChange);
   }
 
@@ -874,6 +914,7 @@ export class KondanganGameScene {
     this.unsubI18n();
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    window.removeEventListener('keydown', this.handleLockpickKeyDown);
     document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
     void this.mpSync.disconnect();
     this.mpController.dispose();
@@ -892,6 +933,9 @@ export class KondanganGameScene {
     this.storyBannerEl?.remove();
     this.guestbookOverlayEl?.remove();
     this.holdRingShellEl?.remove();
+    this.merontaOverlayEl?.remove();
+    this.lockpickOverlayEl?.remove();
+    this.woBeaconEl?.remove();
     if (this.hudRoot && this.hudRoot.parentElement) {
       this.hudRoot.parentElement.removeChild(this.hudRoot);
     }
@@ -950,6 +994,18 @@ export class KondanganGameScene {
     this.activeNoisePos = null;
     this.buffetInteractCooldown = 0;
     this.holdRingShellEl?.classList.remove('open');
+    this.resetCarryAndJailUiState();
+    this.soloPrisonerStatus = 'FREE';
+    this.soloTimesJailed = 0;
+    this.soloStrugglePct = 0;
+    this.soloSpeedBoostTimer = 0;
+    this.soloGrabImmunityTimer = 0;
+    this.soloCarrierWoId = null;
+    this.soloGateAutoCloseTimer = 0;
+    this.soloGateBangCooldown = 0;
+    this.builtMap.posSatpam?.setGateOpen(false);
+    this.builtMap.posSatpam?.setDropOffVisible(false);
+    this.builtMap.posSatpam?.setRescueHighlight(false);
     if (this.lockdownBarrierMesh) this.lockdownBarrierMesh.visible = false;
     if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
     this.prevPlayerZ = this.spawnPoint.z;
@@ -1042,6 +1098,14 @@ export class KondanganGameScene {
     this.holdProgress = 0;
     this.activeNoisePos = null;
     this.holdRingShellEl?.classList.remove('open');
+    this.resetCarryAndJailUiState();
+    this.soloPrisonerStatus = 'FREE';
+    this.soloTimesJailed = 0;
+    this.soloStrugglePct = 0;
+    this.soloSpeedBoostTimer = 0;
+    this.soloGrabImmunityTimer = 0;
+    this.soloCarrierWoId = null;
+    this.builtMap.posSatpam?.setGateOpen(false);
     this.applyBlackoutAtmosphere(false);
     this.hidePeekOverlayEl?.classList.remove('open');
     this.clueBannerEl?.classList.remove('open');
@@ -1275,6 +1339,16 @@ export class KondanganGameScene {
     this.holdTargetPickup = null;
     this.holdProgress = 0;
     this.holdRingShellEl?.classList.remove('open');
+    this.resetCarryAndJailUiState();
+    this.soloPrisonerStatus = 'FREE';
+    this.soloTimesJailed = 0;
+    this.soloStrugglePct = 0;
+    this.soloSpeedBoostTimer = 0;
+    this.soloGrabImmunityTimer = 0;
+    this.soloCarrierWoId = null;
+    this.builtMap.posSatpam?.setGateOpen(false);
+    this.builtMap.posSatpam?.setDropOffVisible(false);
+    this.builtMap.posSatpam?.setRescueHighlight(false);
     this.storyBannerEl?.classList.remove('open');
     if (this.lockdownBarrierMesh) this.lockdownBarrierMesh.visible = false;
     if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
@@ -1290,6 +1364,18 @@ export class KondanganGameScene {
 
   private handleSecondChance(): void {
     const tr = i18nStore.t();
+    this.soloPrisonerStatus = 'FREE';
+    this.soloTimesJailed = 1;
+    this.soloStrugglePct = 0;
+    this.soloCarrierWoId = null;
+    this.soloGrabImmunityTimer = 3.0;
+    this.soloSpeedBoostTimer = 2.0;
+    this.resetCarryAndJailUiState();
+    const rel = this.builtMap.posSatpam?.config.releasePosition ?? POS_SATPAM_RELEASE_POS;
+    this.playerPos.set(rel.x, 0, rel.z);
+    this.playerRig.root.position.copy(this.playerPos);
+    this.builtMap.posSatpam?.setGateOpen(true);
+    this.soloGateAutoCloseTimer = 4.5;
     this.suspicion.setValue(35);
     this.ai.pushEnemiesBackFromPlayer(this.playerPos);
     this.caughtFocusPos = null;
@@ -1347,6 +1433,27 @@ export class KondanganGameScene {
       if (this.buffetInteractCooldown > 0) {
         this.buffetInteractCooldown = Math.max(0, this.buffetInteractCooldown - worldDt);
       }
+      if (this.soloSpeedBoostTimer > 0) {
+        this.soloSpeedBoostTimer = Math.max(0, this.soloSpeedBoostTimer - worldDt);
+      }
+      if (this.soloGrabImmunityTimer > 0) {
+        this.soloGrabImmunityTimer = Math.max(0, this.soloGrabImmunityTimer - worldDt);
+      }
+      if (this.soloGateBangCooldown > 0) {
+        this.soloGateBangCooldown = Math.max(0, this.soloGateBangCooldown - worldDt);
+      }
+      if (this.soloGateAutoCloseTimer > 0) {
+        this.soloGateAutoCloseTimer = Math.max(0, this.soloGateAutoCloseTimer - worldDt);
+        if (this.soloGateAutoCloseTimer === 0) {
+          this.builtMap.posSatpam?.setGateOpen(false);
+        }
+      }
+      if (this.soloPrisonerStatus === 'CARRIED' && this.soloStrugglePct > 0) {
+        this.soloStrugglePct = Math.max(0, this.soloStrugglePct - worldDt * 4.5);
+      }
+      if (this.lockpickActive) {
+        this.updateLockpickRing(dt);
+      }
       if (this.organRemixTimer > 0) {
         this.organRemixTimer = Math.max(0, this.organRemixTimer - worldDt);
         this.updateDiscoLighting(this.elapsed);
@@ -1385,7 +1492,7 @@ export class KondanganGameScene {
       this.lockdownBarrierMesh.visible = this.missions.isLockdownActive();
     }
 
-    this.input.setEnabled(isPlaying && !isQte);
+    this.input.setEnabled(isPlaying && !isQte && !this.lockpickActive);
 
     const look = this.input.consumeLookDelta();
     this.lastLookDeltaYaw = look.deltaYaw;
@@ -1457,6 +1564,9 @@ export class KondanganGameScene {
       noisePos: this.activeNoisePos,
       isQteActive: isQte,
       isMatchEnded: !isPlaying,
+      playerStatus: this.soloPrisonerStatus,
+      playerGrabImmune: this.soloGrabImmunityTimer > 0.05,
+      posSatpamDropOff: this.builtMap.posSatpam?.config.dropOffPosition,
       neighbors: this.neighborsPool,
     });
     this.lastPlayerInWoCone = aiOut.playerInWoVisionCone || aiOut.dikaSpottedPlayer;
@@ -1573,6 +1683,20 @@ export class KondanganGameScene {
       );
       this.camera.position.lerp(this.cineOffsetScratch, 1 - Math.exp(-5.0 * dt));
       this.camera.lookAt(this.cineMidScratch.x, 1.0, this.cineMidScratch.z);
+    } else if (isPlaying && this.soloPrisonerStatus === 'CARRIED') {
+      // Hilarious over-the-shoulder carry camera so player clearly sees Budi kicking & flailing!
+      this.playerRig.setBodyVisible(true);
+      this.viewModel.root.visible = false;
+      const backYaw = this.playerRotY + Math.PI;
+      this.cineOffsetScratch.set(
+        this.playerPos.x + Math.sin(backYaw) * 2.85,
+        2.15,
+        this.playerPos.z + Math.cos(backYaw) * 2.85,
+      );
+      this.camera.position.lerp(this.cineOffsetScratch, 1 - Math.exp(-8.0 * dt));
+      this.camera.lookAt(this.playerPos.x, 1.15, this.playerPos.z);
+      this.sunLight.position.set(this.playerPos.x + 8.5, 15, this.playerPos.z + 9.5);
+      this.sunLight.target.position.set(this.playerPos.x, 0, this.playerPos.z);
     } else {
       const isNodding = this.playerAnimator.getState() === 'nod';
       this.cameraController.update({
@@ -1635,6 +1759,31 @@ export class KondanganGameScene {
     isActivelyEating: boolean,
     aiOut: ReturnType<AISystem['update']>,
   ): { isMoving: boolean; isSprinting: boolean } {
+    // Stage 1 (Solo): CARRIED on Staff WO's shoulder -> kicking animation + MERONTA! struggle!
+    if (this.soloPrisonerStatus === 'CARRIED') {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+      if (aiOut.carrierSocketWorldPos) {
+        this.playerPos.copy(aiOut.carrierSocketWorldPos);
+        this.playerRotY = aiOut.carrierYaw;
+        this.playerRig.root.position.copy(this.playerPos);
+        this.playerRig.root.rotation.y = this.playerRotY;
+      }
+      this.playerRig.contactShadow.visible = false;
+      this.playerAnimator.setSeated(false);
+      this.playerAnimator.setState('carried');
+      this.playerAnimator.update(dt);
+      this.syncMerontaOverlay(true, this.soloStrugglePct);
+
+      if (aiOut.carrierArrivedAtJail) {
+        this.finishSoloLockIn();
+      }
+      return { isMoving: false, isSprinting: false };
+    }
+
+    this.syncMerontaOverlay(false, 0);
+    this.playerRig.contactShadow.visible = this.playerRig.bodyPivot.visible;
+
     // While hiding inside a Hiding Spot: Budi stays concealed, drops suspicion fast (-18%/s), and watches patrols!
     if (this.activeHidingSpot) {
       this.playerVelX = 0;
@@ -1655,17 +1804,7 @@ export class KondanganGameScene {
 
       if (this.suspicion.isMaxed()) {
         this.exitHidingSpot(false);
-        if (document.pointerLockElement) document.exitPointerLock();
-        this.sound.playWhistleBlast();
-        this.caughtFocusPos = this.ai.triggerWhistleCatch(this.playerPos);
-        this.cameraController.triggerShake(0.28, 0.45);
-        this.gameState.triggerCaughtCinematic({
-          elapsedSeconds: this.gameState.getElapsedSeconds(),
-          finalSuspicion: 100,
-          peakSuspicion: 100,
-          hasNameTag: this.missions.hasDisguiseTag(),
-          currentAct: this.missions.getCurrentAct(),
-        });
+        this.startSoloCaptureSequence();
       }
       return { isMoving: false, isSprinting: false };
     }
@@ -1701,7 +1840,8 @@ export class KondanganGameScene {
     if (this.emotes.isFakeCalling()) {
       baseSpeed = Math.min(baseSpeed, 2.85);
     }
-    const maxSpeed = baseSpeed * this.missions.getMovementSpeedMultiplier();
+    const boostMul = this.soloSpeedBoostTimer > 0.05 ? 1.35 : 1.0;
+    const maxSpeed = baseSpeed * this.missions.getMovementSpeedMultiplier() * boostMul;
 
     const targetVx = isMoving ? worldDirX * maxSpeed : 0;
     const targetVz = isMoving ? worldDirZ * maxSpeed : 0;
@@ -1714,9 +1854,18 @@ export class KondanganGameScene {
       const nextX = this.playerPos.x + this.playerVelX * dt;
       const nextZ = this.playerPos.z + this.playerVelZ * dt;
 
-      const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
-      this.playerPos.x = resolved.x;
-      this.playerPos.z = resolved.z;
+      if (this.soloPrisonerStatus === 'JAILED' && this.builtMap.posSatpam) {
+        // Jailed Budi can walk freely inside Pos Satpam cell without ever clipping through cell walls!
+        const b = this.builtMap.posSatpam.config.interiorBounds;
+        this.playerPos.x = THREE.MathUtils.clamp(nextX, b.minX, b.maxX);
+        this.playerPos.z = THREE.MathUtils.clamp(nextZ, b.minZ, b.maxZ);
+        this.playerPos.y = 0;
+      } else {
+        const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
+        this.playerPos.x = resolved.x;
+        this.playerPos.z = resolved.z;
+        this.playerPos.y = 0;
+      }
 
       // Act Normal Trigger: Bumping repeatedly into NPCs triggers glare + "Woy jalan liat-liat Mas!" (+8% suspicion)
       if (isMoving && this.npcBumpCooldown <= 0) {
@@ -1875,44 +2024,40 @@ export class KondanganGameScene {
       }
     }
 
-    this.suspicion.update({
-      dt,
-      isSprintingNearNpc: sprintingNearNpc,
-      inWoVisionCone: aiOut.playerInWoVisionCone,
-      inVipZone: this.currentZone?.kind === 'vip_zuppa',
-      inKitchenZone:
-        this.currentZone?.kind === 'kitchen_back' || this.currentZone?.kind === 'wo_locker',
-      hasNameTag: this.missions.hasDisguiseTag(),
-      disguiseId: this.disguise.getCurrent(),
-      enforcerSpottedBluff: aiOut.enforcerSpottedBluff,
-      carryingZuppa: this.missions.isCarryingZuppa(),
-      isActivelyEating,
-      isSeated,
-      sitCaughtMidChase: this.soloSitCaughtMidChase,
-      isCrowdBlending: this.crowdBlendTimer > 0.05,
-      hasSirupShield: this.missions.hasSirupShield(),
-      isWalkingNormally,
-      hasCoolDownBuff: this.emotes.hasCoolDownBuff(),
-      dikaSpotted: aiOut.dikaSpottedPlayer,
-    });
+    if (this.soloPrisonerStatus === 'FREE') {
+      this.suspicion.update({
+        dt,
+        isSprintingNearNpc: sprintingNearNpc,
+        inWoVisionCone: aiOut.playerInWoVisionCone,
+        inVipZone: this.currentZone?.kind === 'vip_zuppa',
+        inKitchenZone:
+          this.currentZone?.kind === 'kitchen_back' || this.currentZone?.kind === 'wo_locker',
+        hasNameTag: this.missions.hasDisguiseTag(),
+        disguiseId: this.disguise.getCurrent(),
+        enforcerSpottedBluff: aiOut.enforcerSpottedBluff,
+        carryingZuppa: this.missions.isCarryingZuppa(),
+        isActivelyEating,
+        isSeated,
+        sitCaughtMidChase: this.soloSitCaughtMidChase,
+        isCrowdBlending: this.crowdBlendTimer > 0.05,
+        hasSirupShield: this.missions.hasSirupShield(),
+        isWalkingNormally,
+        hasCoolDownBuff: this.emotes.hasCoolDownBuff(),
+        dikaSpotted: aiOut.dikaSpottedPlayer,
+      });
+    }
 
     this.playerRig.root.position.copy(this.playerPos);
     this.playerRig.root.rotation.y = this.playerRotY;
     this.playerAnimator.setHeadLookTarget(0, 0, 0);
     this.playerAnimator.update(dt);
 
-    if (this.suspicion.isMaxed()) {
-      if (document.pointerLockElement) document.exitPointerLock();
-      this.sound.playWhistleBlast();
-      this.caughtFocusPos = this.ai.triggerWhistleCatch(this.playerPos);
-      this.cameraController.triggerShake(0.28, 0.45);
-      this.gameState.triggerCaughtCinematic({
-        elapsedSeconds: this.gameState.getElapsedSeconds(),
-        finalSuspicion: 100,
-        peakSuspicion: 100,
-        hasNameTag: this.missions.hasDisguiseTag(),
-        currentAct: this.missions.getCurrentAct(),
-      });
+    if (
+      this.soloPrisonerStatus === 'FREE' &&
+      this.soloGrabImmunityTimer <= 0.05 &&
+      (this.suspicion.isMaxed() || aiOut.grabTriggeredByWoId !== null)
+    ) {
+      this.startSoloCaptureSequence(aiOut.grabTriggeredByWoId ?? undefined);
       return { isMoving: false, isSprinting: false };
     }
 
@@ -2197,7 +2342,16 @@ export class KondanganGameScene {
       }
     }
 
-    if (this.activeHidingSpot) {
+    if (this.soloPrisonerStatus === 'CARRIED') {
+      this.input.setInteractContext('MERONTA!', false);
+    } else if (this.soloPrisonerStatus === 'JAILED') {
+      const gatePos = this.builtMap.posSatpam?.config.gatePosition ?? POS_SATPAM_GATE_POS;
+      const nearGate = Math.hypot(this.playerPos.x - gatePos.x, this.playerPos.z - gatePos.z) <= 2.3;
+      this.input.setInteractContext(
+        nearGate && this.soloTimesJailed === 1 ? 'CONGKEL GEMBOK' : 'GEDOR GERBANG',
+        false,
+      );
+    } else if (this.activeHidingSpot) {
       this.input.setInteractContext('KELUAR', false);
     } else if (this.soloSeatedChair) {
       this.input.setInteractContext('BERDIRI', false);
@@ -2302,6 +2456,27 @@ export class KondanganGameScene {
       return;
     }
     if (!this.gameState.isPlaying() || this.ai.isQteActive() || this.guestbookModalOpen) return;
+    if (this.lockpickActive) {
+      this.handleLockpickAttempt();
+      return;
+    }
+    if (this.soloPrisonerStatus === 'CARRIED') {
+      this.tapSoloStruggle();
+      return;
+    }
+    if (this.soloPrisonerStatus === 'JAILED') {
+      const gatePos = this.builtMap.posSatpam?.config.gatePosition ?? POS_SATPAM_GATE_POS;
+      const nearGate = Math.hypot(this.playerPos.x - gatePos.x, this.playerPos.z - gatePos.z) <= 2.3;
+      if (nearGate && this.soloTimesJailed === 1) {
+        this.openLockpickMiniGame();
+      } else if (this.soloGateBangCooldown <= 0.05) {
+        this.soloGateBangCooldown = 1.4;
+        this.sound.playGateBang();
+        this.builtMap.posSatpam?.triggerGateBang();
+        this.emotes.spawnBubble('💥 WOY BUKA DONG!!', 'warn', this.playerRig.root, 2.2);
+      }
+      return;
+    }
     const tr = i18nStore.t();
 
     // 1. If currently inside a Hiding Spot, slip back out cleanly!
@@ -3650,6 +3825,101 @@ export class KondanganGameScene {
     this.holdRingPctEl = holdRing.querySelector('.hold-ring-pct') as HTMLSpanElement;
     this.holdRingLabelEl = holdRing.querySelector('.hold-ring-label') as HTMLDivElement;
 
+    // Stage 1: MERONTA! Wiggle Struggle Bar + Chunky Mobile-Friendly Tap Button
+    const meronta = document.createElement('div');
+    meronta.className = 'meronta-overlay';
+    meronta.innerHTML = `
+      <div class="meronta-card">
+        <div class="meronta-header">
+          <span>🚨 DIGENDONG STAFF WO!</span>
+          <span class="meronta-pct">0%</span>
+        </div>
+        <div class="meronta-track"><div class="meronta-fill"></div></div>
+        <button type="button" class="meronta-tap-btn">
+          ${GameIcons.struggle}
+          <span>MERONTA! (Tap / SPACE)</span>
+        </button>
+        <span class="meronta-sub">Tap cepat sebelum sampai Pos Satpam!</span>
+      </div>
+    `;
+    const mTapBtn = meronta.querySelector('.meronta-tap-btn') as HTMLButtonElement;
+    mTapBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      mTapBtn.classList.add('pressed');
+      if (this.mpModeActive) {
+        this.mpController.tapLocalStruggle();
+      } else {
+        this.tapSoloStruggle();
+      }
+    });
+    mTapBtn.addEventListener('pointerup', () => mTapBtn.classList.remove('pressed'));
+    mTapBtn.addEventListener('pointercancel', () => mTapBtn.classList.remove('pressed'));
+    document.body.appendChild(meronta);
+    this.merontaOverlayEl = meronta;
+    this.merontaFillEl = meronta.querySelector('.meronta-fill') as HTMLDivElement;
+    this.merontaPctEl = meronta.querySelector('.meronta-pct') as HTMLSpanElement;
+    this.merontaTapBtnEl = mTapBtn;
+
+    // Stage 3: 3-Stage Tusuk Sate Timing Skill-Check Ring Overlay
+    const lockpick = document.createElement('div');
+    lockpick.className = 'lockpick-overlay';
+    lockpick.innerHTML = `
+      <div class="lockpick-card">
+        <button type="button" class="lockpick-close-btn" aria-label="Tutup">✕</button>
+        <div class="lockpick-title">${GameIcons.lockpick}<span>CONGKEL GEMBOK (Tusuk Sate)</span></div>
+        <div class="lockpick-pins">
+          <span class="lockpick-pin" data-pin="0">1</span>
+          <span class="lockpick-pin" data-pin="1">2</span>
+          <span class="lockpick-pin" data-pin="2">3</span>
+        </div>
+        <div class="lockpick-dial-wrap">
+          <svg viewBox="0 0 180 180" class="lockpick-svg">
+            <circle cx="90" cy="90" r="70" class="lockpick-track-ring"></circle>
+            <circle cx="90" cy="90" r="70" class="lockpick-zone-arc" transform="rotate(-90 90 90)"></circle>
+            <g class="lockpick-needle-group">
+              <line x1="90" y1="90" x2="90" y2="12" stroke="#3B2314" stroke-width="7" stroke-linecap="round"></line>
+              <line x1="90" y1="90" x2="90" y2="14" stroke="#FFD65A" stroke-width="3.5" stroke-linecap="round"></line>
+              <circle cx="90" cy="18" r="5" fill="#FF7A6B" stroke="#3B2314" stroke-width="2"></circle>
+            </g>
+          </svg>
+          <div class="lockpick-center-icon">${GameIcons.lockpick}</div>
+        </div>
+        <button type="button" class="lockpick-hit-btn">
+          ${GameIcons.lockpick}
+          <span>CONGKEL! (Tap / SPACE)</span>
+        </button>
+        <div class="lockpick-hint">Tekan tepat di zona hijau 3x • Meleset = KLANG! (WO dengar!)</div>
+      </div>
+    `;
+    const lpClose = lockpick.querySelector('.lockpick-close-btn') as HTMLButtonElement;
+    lpClose.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeLockpickMiniGame();
+    });
+    const lpHit = lockpick.querySelector('.lockpick-hit-btn') as HTMLButtonElement;
+    lpHit.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.handleLockpickAttempt();
+    });
+    document.body.appendChild(lockpick);
+    this.lockpickOverlayEl = lockpick;
+    this.lockpickCardEl = lockpick.querySelector('.lockpick-card') as HTMLDivElement;
+    this.lockpickZoneArcEl = lockpick.querySelector('.lockpick-zone-arc') as SVGCircleElement;
+    this.lockpickNeedleEl = lockpick.querySelector('.lockpick-needle-group') as SVGGElement;
+    this.lockpickPinEls = Array.from(lockpick.querySelectorAll('.lockpick-pin'));
+
+    // WO Golden Directional Carry Beacon & Noise Ping Pill
+    const woBeacon = document.createElement('div');
+    woBeacon.className = 'wo-beacon-pill';
+    woBeacon.innerHTML = `<span class="wo-beacon-arrow">▲</span><span class="wo-beacon-text">Antar ke POS SATPAM</span>`;
+    document.body.appendChild(woBeacon);
+    this.woBeaconEl = woBeacon;
+    this.woBeaconArrowEl = woBeacon.querySelector('.wo-beacon-arrow') as HTMLSpanElement;
+    this.woBeaconTextEl = woBeacon.querySelector('.wo-beacon-text') as HTMLSpanElement;
+
     document.body.appendChild(hud);
     this.hudRoot = hud;
     this.refreshHudStaticLabels();
@@ -3749,6 +4019,12 @@ export class KondanganGameScene {
     const unit = i18nStore.getLang() === 'id' ? 'd' : 's';
     const chips: string[] = [];
 
+    if (this.soloTimesJailed === 1 && this.soloPrisonerStatus === 'FREE') {
+      chips.push(`<span class="hud-buronan-badge">🔥 BURONAN (Kesempatan Terakhir!)</span>`);
+    }
+    if (this.soloSpeedBoostTimer > 0.1) {
+      chips.push(`<span class="buff-chip good">⚡ KABUR BOOST ${Math.ceil(this.soloSpeedBoostTimer)}${unit}</span>`);
+    }
     if (this.organRemixTimer > 0.1) {
       chips.push(
         `<span class="buff-chip good">🔊 KOPLO REMIX ${Math.ceil(this.organRemixTimer)}${unit}</span>`,
@@ -3835,7 +4111,10 @@ export class KondanganGameScene {
     this.holdTargetPickup = null;
     this.holdProgress = 0;
     this.mpRescueProgress = 0;
+    this.mpPickpocketTargetId = null;
+    this.mpPickpocketProgress = 0;
     this.mpHitStopTimer = 0;
+    this.resetCarryAndJailUiState();
     this.mpLocalEmoteAnim = null;
     this.mpLocalEmoteTimer = 0;
     this.mpLastHudRenderKey = '';
@@ -3904,6 +4183,9 @@ export class KondanganGameScene {
       this.mpHitStopTimer = 0;
       this.mpController.stopAndCleanup();
       this.syncHoldRingUi(false, 0, '');
+      this.resetCarryAndJailUiState();
+      this.mpPickpocketTargetId = null;
+      this.mpPickpocketProgress = 0;
       this.applyBlackoutAtmosphere(false);
       this.resetDiscoLighting();
       this.woFlashlight.visible = false;
@@ -3943,6 +4225,7 @@ export class KondanganGameScene {
     }
     this.input.setEnabled(false);
     this.syncHoldRingUi(false, 0, '');
+    this.resetCarryAndJailUiState();
     this.mpLobby.showMatchResult(packet, isOfflinePractice);
   }
 
@@ -3984,20 +4267,47 @@ export class KondanganGameScene {
   private handleMultiplayerInteractTap(): void {
     if (!this.mpModeActive || !this.mpController.isActive()) return;
 
+    if (this.lockpickActive) {
+      this.handleLockpickAttempt();
+      return;
+    }
+
     const role = this.mpController.getLocalRole();
     if (role === 'wo') {
       this.mpController.triggerWoCatchWhistle(this.playerPos, this.cameraController.getYaw());
       return;
     }
 
-    if (this.mpController.isLocalCaught()) {
-      this.showToast('🔒 Kamu di Pos Satpam! Tunggu rekanmu membobol kunci kurungan!');
+    const pStatus = this.mpController.getLocalPrisonerStatus();
+    if (pStatus === 'CARRIED') {
+      this.mpController.tapLocalStruggle();
+      return;
+    }
+
+    if (pStatus === 'JAILED') {
+      if (this.mpController.canUseSoloLockpick(this.playerPos)) {
+        this.openLockpickMiniGame();
+      } else {
+        this.mpController.triggerLocalGateBang();
+      }
       return;
     }
 
     // 0. If currently seated in a wedding chair, stand up cleanly!
     if (this.mpController.isLocalSeated()) {
       this.mpController.standUpFromChair(true);
+      return;
+    }
+
+    // 0b. Stage 1 Teammate Rescue Assist: Splash Es Sirup / Food Plate onto a carrying WO (<= 2.8m)!
+    if (this.mpController.findSplashRescueTarget(this.playerPos)) {
+      this.mpController.triggerSplashRescue(this.playerPos);
+      return;
+    }
+
+    // 0c. Stage 2 Silent Key Pickpocket hint (Hold 1.8s behind WO!)
+    if (this.mpController.findPickpocketTargetWo(this.playerPos)) {
+      this.showToast('🔑 Tahan [E] / Interact (1.8d) di belakang WO untuk copet kunci diam-diam!');
       return;
     }
 
@@ -4020,12 +4330,17 @@ export class KondanganGameScene {
       return;
     }
 
-    // 3. Rescue Jailed Teammate hint (requires hold)
-    const nearPosSatpam =
+    // 3. Stage 2 Pos Satpam Gate Unlock (Requires Stolen Key + 1.5s Hold!)
+    const gatePos = this.builtMap.posSatpam?.config.gatePosition ?? POS_SATPAM_GATE_POS;
+    const nearPosSatpamGate =
       this.mpController.getJailedTeammatesCount() > 0 &&
-      this.playerPos.distanceTo(POS_SATPAM_POS) <= 3.1;
-    if (nearPosSatpam) {
-      this.showToast('🔓 Tahan [E] / Interact (2.2d) untuk membobol Pos Satpam!');
+      Math.hypot(this.playerPos.x - gatePos.x, this.playerPos.z - gatePos.z) <= 2.8;
+    if (nearPosSatpamGate) {
+      if (this.mpController.getLocalHasStolenKey()) {
+        this.showToast('🔓 Tahan [E] / Interact (1.5d) untuk membuka gembok Pos Satpam!');
+      } else {
+        this.showToast('🔒 Terkunci! Menyelinap ke belakang Staff WO & copet kunci sabuknya dulu!');
+      }
       return;
     }
 
@@ -4133,10 +4448,24 @@ export class KondanganGameScene {
     }
 
     const role = this.mpController.getLocalRole();
-    const isCaught = this.mpController.isLocalCaught();
+    const pStatus = this.mpController.getLocalPrisonerStatus();
+    const isCarried = pStatus === 'CARRIED';
+    const isJailed = pStatus === 'JAILED';
+    const isCaught = isCarried || isJailed;
     const isStunned = this.mpController.isLocalStunned();
+    const isCarrying = this.mpController.isLocalCarryingPrisoner();
     const isMimic = this.mpController.isLocalMimicMode();
     const isPocketed = this.mpController.isLocalLootPocketed();
+
+    if (this.lockpickActive) {
+      if (!isJailed) {
+        this.closeLockpickMiniGame();
+      } else {
+        this.updateLockpickRing(dt);
+      }
+    }
+    this.input.setEnabled(!this.lockpickActive);
+
     const move = this.input.getMovement();
     const mag = Math.hypot(move.moveX, move.moveZ);
 
@@ -4146,7 +4475,8 @@ export class KondanganGameScene {
     }
 
     const isSeated = this.mpController.isLocalSeated();
-    const canMove = !isCaught && !isStunned && !isSeated;
+    // JAILED players CAN walk around freely inside Pos Satpam cell! Only CARRIED / STUNNED / SEATED lock movement.
+    const canMove = !isCarried && !isStunned && !isSeated && !this.lockpickActive;
     const isMoving = canMove && mag > 0.08;
 
     const camYaw = this.cameraController.getYaw();
@@ -4158,13 +4488,16 @@ export class KondanganGameScene {
     const worldDirZ = cosY * forwardInput + sinY * rightInput;
 
     let maxSpeed = role === 'wo' ? (move.sprint ? 6.25 : 4.4) : move.sprint ? 6.05 : 4.2;
-    if (isMimic) {
+    if (isJailed) {
+      maxSpeed = 2.6; // Comfortable pace walking inside Pos Satpam cell
+    } else if (isMimic) {
       // Exact NPC speed so Staff WO cannot tell Penyusup apart from the 15 AI NPCs!
       maxSpeed = MP_NPC_MIMIC_SPEED;
     } else if (isPocketed) {
       // Hiding loot in pocket slows walk & caps sprint (risk/reward trade-off!)
       maxSpeed = move.sprint ? 3.55 : 3.1;
     }
+    maxSpeed *= this.mpController.getLocalSpeedMultiplier(); // 75% WO carry speed or 1.35x break-free boost!
 
     const targetVx = isMoving ? worldDirX * maxSpeed : 0;
     const targetVz = isMoving ? worldDirZ * maxSpeed : 0;
@@ -4172,27 +4505,42 @@ export class KondanganGameScene {
     this.playerVelX = THREE.MathUtils.lerp(this.playerVelX, targetVx, accel);
     this.playerVelZ = THREE.MathUtils.lerp(this.playerVelZ, targetVz, accel);
 
-    if (canMove) {
-      const nextX = this.playerPos.x + this.playerVelX * dt;
-      const nextZ = this.playerPos.z + this.playerVelZ * dt;
-      const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
-      this.playerPos.x = resolved.x;
-      this.playerPos.z = resolved.z;
-    } else if (isSeated) {
-      this.playerVelX = 0;
-      this.playerVelZ = 0;
-    } else if (isCaught) {
-      // During 2-second catch grace, stay in place panicking; once grace finishes, stay inside Pos Satpam cage!
-      if (!this.mpController.isLocalInCatchGrace()) {
-        this.playerPos.x = POS_SATPAM_POS.x;
-        this.playerPos.z = POS_SATPAM_POS.z;
+    if (isCarried) {
+      // Snap smoothly onto the carrying WO's shoulder carrySocket!
+      const carrierTf = this.mpController.getLocalCarrierTransform();
+      if (carrierTf) {
+        this.playerPos.copy(carrierTf.pos);
+        this.playerRotY = carrierTf.yaw;
       }
       this.playerVelX = 0;
       this.playerVelZ = 0;
+      this.syncMerontaOverlay(true, this.mpController.getLocalStrugglePct());
+    } else {
+      this.syncMerontaOverlay(false, 0);
+      if (canMove) {
+        const nextX = this.playerPos.x + this.playerVelX * dt;
+        const nextZ = this.playerPos.z + this.playerVelZ * dt;
+        if (isJailed && this.builtMap.posSatpam) {
+          // Strict interior cell bounds so jailed player walks around freely without clipping out!
+          const b = this.builtMap.posSatpam.config.interiorBounds;
+          this.playerPos.x = THREE.MathUtils.clamp(nextX, b.minX, b.maxX);
+          this.playerPos.z = THREE.MathUtils.clamp(nextZ, b.minZ, b.maxZ);
+          this.playerPos.y = 0;
+        } else {
+          const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
+          this.playerPos.x = resolved.x;
+          this.playerPos.z = resolved.z;
+          this.playerPos.y = 0;
+        }
+      } else {
+        this.playerVelX = 0;
+        this.playerVelZ = 0;
+      }
     }
 
-    if (isSeated) {
-      // Face Pelaminan cleanly while seated on a wedding chair!
+    if (isCarried) {
+      // Rotation already synced to carrier above
+    } else if (isSeated) {
       this.playerRotY = Math.PI;
     } else if (this.cameraController.getMode() === 'fps') {
       this.playerRotY = camYaw;
@@ -4211,15 +4559,18 @@ export class KondanganGameScene {
 
     // Determine authentic posture & animation state
     let animState: AnimationState = 'idle';
-    if (isCaught || isStunned) {
-      animState = 'panic';
+    if (isCarried) {
+      animState = 'carried';
+    } else if (isStunned) {
+      animState = 'stunned';
+    } else if (isCarrying) {
+      animState = 'carrying';
     } else if (isSeated) {
       animState = 'sit';
     } else if (this.mpLocalEmoteAnim) {
       animState = this.mpLocalEmoteAnim;
     } else if (isMoving) {
-      if (isMimic) {
-        // Mimic mode ALWAYS uses clean NPC 'walk' posture!
+      if (isMimic || isJailed) {
         animState = 'walk';
       } else {
         animState = move.sprint && !isPocketed ? 'panic' : 'walk';
@@ -4261,37 +4612,54 @@ export class KondanganGameScene {
       }
     }
 
-    // Camera + Viewmodel (lower eye height slightly when seated on a wedding chair!)
+    // Camera + Viewmodel (show hilarious over-shoulder view when CARRIED; lower eye height when seated!)
     const isFps = this.cameraController.getMode() === 'fps';
-    this.seatedCamTargetScratch.set(
-      this.playerPos.x,
-      isSeated ? -0.24 : 0,
-      this.playerPos.z,
-    );
-    this.cameraController.update({
-      dt,
-      elapsed: this.elapsed,
-      targetPos: this.seatedCamTargetScratch,
-      velocityX: this.playerVelX,
-      velocityZ: this.playerVelZ,
-      suspicion: isStunned ? 80 : 0,
-      isSprinting,
-      isNodding: animState === 'nod',
-    });
+    if (isCarried) {
+      this.mpController.setLocalBodyVisible(true);
+      this.viewModel.root.visible = false;
+      const backYaw = this.playerRotY + Math.PI;
+      this.cineOffsetScratch.set(
+        this.playerPos.x + Math.sin(backYaw) * 2.8,
+        2.15,
+        this.playerPos.z + Math.cos(backYaw) * 2.8,
+      );
+      this.camera.position.lerp(this.cineOffsetScratch, 1 - Math.exp(-8.0 * dt));
+      this.camera.lookAt(this.playerPos.x, 1.15, this.playerPos.z);
+    } else {
+      this.mpController.setLocalBodyVisible(!isFps);
+      this.seatedCamTargetScratch.set(
+        this.playerPos.x,
+        isSeated ? -0.24 : 0,
+        this.playerPos.z,
+      );
+      this.cameraController.update({
+        dt,
+        elapsed: this.elapsed,
+        targetPos: this.seatedCamTargetScratch,
+        velocityX: this.playerVelX,
+        velocityZ: this.playerVelZ,
+        suspicion: isStunned ? 80 : 0,
+        isSprinting,
+        isNodding: animState === 'nod',
+      });
 
-    this.viewModel.update({
-      dt,
-      elapsed: this.elapsed,
-      visible: isFps && !isCaught,
-      heldItem: isPocketed ? 'none' : this.mpController.getLocalHeldItem(),
-      isItemHidden: isPocketed,
-      animState,
-      isEating: false,
-      moveSpeedNorm: Math.hypot(this.playerVelX, this.playerVelZ) / 4.2,
-      suspicion: 0,
-      lookDeltaYaw: this.lastLookDeltaYaw,
-      lookDeltaPitch: this.lastLookDeltaPitch,
-    });
+      this.viewModel.update({
+        dt,
+        elapsed: this.elapsed,
+        visible: isFps && !isCarried,
+        heldItem: isPocketed ? 'none' : this.mpController.getLocalHeldItem(),
+        isItemHidden: isPocketed,
+        animState,
+        isEating: false,
+        moveSpeedNorm: Math.hypot(this.playerVelX, this.playerVelZ) / 4.2,
+        suspicion: 0,
+        lookDeltaYaw: this.lastLookDeltaYaw,
+        lookDeltaPitch: this.lastLookDeltaPitch,
+      });
+    }
+
+    // Update WO Directional Beacon Pill (golden Pos Satpam carry beacon OR flashing noise ping!)
+    this.updateWoBeaconHud();
 
     this.sunLight.position.set(this.playerPos.x + 8.5, 15, this.playerPos.z + 9.5);
     this.sunLight.target.position.set(this.playerPos.x, 0, this.playerPos.z);
@@ -4311,7 +4679,7 @@ export class KondanganGameScene {
     dt: number,
     move: { moveX: number; moveZ: number },
     role: MpRole,
-    isCaught: boolean,
+    _isCaught: boolean,
     isStunned: boolean,
   ): void {
     // Zone pill update
@@ -4339,11 +4707,13 @@ export class KondanganGameScene {
       }
     }
 
-    // Staff WO context: Peluit Penangkap button!
+    // Staff WO context: Carrying -> Pos Satpam drop-off; otherwise Peluit Penangkap!
     if (role === 'wo') {
       this.syncHoldRingUi(false, 0, '');
       const snap = this.mpController.getHudSnapshot();
-      if (isStunned) {
+      if (snap.isCarryingPrisoner) {
+        this.input.setInteractContext('POS SATPAM', false);
+      } else if (isStunned) {
         this.input.setInteractContext(`😵 Stun ${Math.ceil(snap.stunRemaining)}d`, false);
       } else {
         this.input.setInteractContext(`🎺 Peluit (${snap.whistleCharges}/3)`, false);
@@ -4351,10 +4721,56 @@ export class KondanganGameScene {
       return;
     }
 
-    if (isCaught) {
+    const pStatus = this.mpController.getLocalPrisonerStatus();
+    if (pStatus === 'CARRIED') {
       this.syncHoldRingUi(false, 0, '');
-      this.input.setInteractContext('🔒 Pos Satpam', false);
+      this.input.setInteractContext('MERONTA!', false);
       return;
+    }
+
+    if (pStatus === 'JAILED') {
+      this.syncHoldRingUi(false, 0, '');
+      if (this.mpController.canUseSoloLockpick(this.playerPos)) {
+        this.input.setInteractContext('CONGKEL GEMBOK', false);
+      } else {
+        this.input.setInteractContext('GEDOR GERBANG', false);
+      }
+      return;
+    }
+
+    // Stage 1 Teammate Rescue Assist: holding Es Sirup or Food Plate near carrying WO (<= 2.8m) -> instant SPLASH!
+    const splashTarget = this.mpController.findSplashRescueTarget(this.playerPos);
+    if (splashTarget) {
+      this.mpPickpocketProgress = 0;
+      this.mpPickpocketTargetId = null;
+      this.syncHoldRingUi(false, 0, '');
+      this.input.setInteractContext('SPLASH / LEMPAR!', false);
+      return;
+    }
+
+    // Stage 2 Silent Back-Belt Key Pickpocket (<= 2.2m & 120-deg rear arc of WO with hasJailKey === true, Hold 1.8s!)
+    const pickWo = this.mpController.findPickpocketTargetWo(this.playerPos);
+    if (pickWo && this.input.isInteractHeld()) {
+      if (this.mpPickpocketTargetId !== pickWo.id) {
+        this.mpPickpocketTargetId = pickWo.id;
+        this.mpPickpocketProgress = 0;
+      }
+      this.mpPickpocketProgress += dt;
+      const pct = Math.min(1, this.mpPickpocketProgress / 1.8);
+      this.syncHoldRingUi(true, pct, '🔑 Copet Kunci Diam-diam...');
+      this.input.setInteractContext('COPET KUNCI', true);
+      if (this.mpPickpocketProgress >= 1.8) {
+        this.mpPickpocketProgress = 0;
+        this.mpPickpocketTargetId = null;
+        this.syncHoldRingUi(false, 0, '');
+        this.mpController.completeSilentKeyPickpocket(pickWo.id);
+      }
+      return;
+    } else if (this.mpPickpocketProgress > 0) {
+      // WO turned around or moved out of range -> cancel progress cleanly!
+      this.mpPickpocketProgress = 0;
+      this.mpPickpocketTargetId = null;
+      this.syncHoldRingUi(false, 0, '');
     }
 
     // Penyusup: scan nearest pickups, fuse box, organ stage, Pos Satpam rescue, and Gapura exit
@@ -4393,27 +4809,29 @@ export class KondanganGameScene {
 
     this.nearOrganStage = this.playerPos.distanceToSquared(this.organStagePos) <= 3.15 * 3.15;
 
-    const canRescue =
+    const gatePos = this.builtMap.posSatpam?.config.gatePosition ?? POS_SATPAM_GATE_POS;
+    const nearPosSatpamGate =
       this.mpController.getJailedTeammatesCount() > 0 &&
-      this.playerPos.distanceTo(POS_SATPAM_POS) <= 3.1;
+      Math.hypot(this.playerPos.x - gatePos.x, this.playerPos.z - gatePos.z) <= 2.8;
+    const canUnlockWithKey = nearPosSatpamGate && this.mpController.getLocalHasStolenKey();
     const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
     const nearEscape =
       this.mpController.areAllTasksCompleted() &&
       gateZone?.markerPosition !== undefined &&
       this.distanceTo(gateZone.markerPosition) <= 2.75;
 
-    // Tactile Hold-to-Rescue Pos Satpam (2.2s)
+    // Stage 2: Tactile Hold 1.5s to Unlock Pos Satpam with Stolen Key (BUKA GEMBOK)!
     const standingStill = Math.hypot(move.moveX, move.moveZ) < 0.28;
-    if (canRescue && this.input.isInteractHeld() && standingStill) {
+    if (canUnlockWithKey && this.input.isInteractHeld() && standingStill) {
       this.mpRescueProgress += dt;
-      const pct = Math.min(1, this.mpRescueProgress / 2.2);
-      this.syncHoldRingUi(true, pct, '🔓 Membobol Pos Satpam...');
-      if (this.mpRescueProgress >= 2.2) {
+      const pct = Math.min(1, this.mpRescueProgress / 1.5);
+      this.syncHoldRingUi(true, pct, '🔓 Membuka Gembok Pos Satpam...');
+      if (this.mpRescueProgress >= 1.5) {
         this.mpRescueProgress = 0;
         this.syncHoldRingUi(false, 0, '');
-        this.mpController.triggerJailRescue();
+        this.mpController.triggerKeyJailbreakUnlock();
       }
-      this.input.setInteractContext('🔓 Tahan Bobol!', true);
+      this.input.setInteractContext('BUKA GEMBOK', true);
       return;
     } else if (this.mpRescueProgress > 0) {
       this.mpRescueProgress = Math.max(0, this.mpRescueProgress - dt * 1.5);
@@ -4482,10 +4900,14 @@ export class KondanganGameScene {
     // Set Primary Interact Button bold dynamic context label
     if (this.mpController.isLocalSeated()) {
       this.input.setInteractContext('BERDIRI', false);
+    } else if (pickWo) {
+      this.input.setInteractContext('COPET KUNCI', true);
+    } else if (canUnlockWithKey) {
+      this.input.setInteractContext('BUKA GEMBOK', true);
+    } else if (nearPosSatpamGate) {
+      this.input.setInteractContext('BUTUH KUNCI', false);
     } else if (nearEscape) {
       this.input.setInteractContext('KABUR', false);
-    } else if (canRescue) {
-      this.input.setInteractContext('BOBOL', true);
     } else if (nearSwapBooth) {
       const cd = this.mpController.getSwapBoothCooldown();
       this.input.setInteractContext(cd > 0.05 ? `GANTI ${Math.ceil(cd)}d` : 'GANTI BAJU', false);
@@ -4522,7 +4944,7 @@ export class KondanganGameScene {
       (snap.objectives.zuppa ? 8 : 0);
 
     const detCd = Math.ceil(snap.detectiveCooldown);
-    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isSeated}|${snap.carriedLoot}|${snap.isLootPocketed}|${detCd}|${snap.isCaught}|${snap.isCatchGrace}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
+    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isSeated}|${snap.carriedLoot}|${snap.isLootPocketed}|${detCd}|${snap.prisonerStatus}|${snap.timesJailed}|${snap.isCarryingPrisoner}|${snap.hasStolenKey}|${snap.isBuronan}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
     if (renderKey === this.mpLastHudRenderKey) return;
     this.mpLastHudRenderKey = renderKey;
 
@@ -4544,6 +4966,15 @@ export class KondanganGameScene {
         )
         .join('');
 
+      const keyChipHtml =
+        !isWo && snap.hasStolenKey
+          ? `<span class="hud-key-badge">${GameIcons.key}<span>Kunci Pos Satpam</span></span>`
+          : '';
+      const buronanChipHtml =
+        !isWo && snap.isBuronan
+          ? `<span class="hud-buronan-badge">🔥 BURONAN (Kesempatan Terakhir!)</span>`
+          : '';
+
       this.mpHudEl.innerHTML = `
         <div class="mp-hud-top-row">
           <span class="mp-hud-role-pill ${isWo ? 'role-wo' : 'role-penyusup'}">
@@ -4555,6 +4986,8 @@ export class KondanganGameScene {
           <span class="mp-hud-count-pill">
             🥷 ${snap.alivePenyusupCount}/${snap.totalPenyusupCount}${snap.jailedCount > 0 ? ` • 🔒 ${snap.jailedCount}` : ''}
           </span>
+          ${keyChipHtml}
+          ${buronanChipHtml}
         </div>
         ${
           isWo
@@ -4619,16 +5052,15 @@ export class KondanganGameScene {
     }
 
     if (this.mpStatusBannerEl) {
-      // NEVER show a duplicate red stun banner (wrong-whistle already shows ONE crisp toast message!)
-      if (snap.isCatchGrace) {
-        this.mpStatusBannerEl.style.display = 'block';
-        this.mpStatusBannerEl.className = 'mp-status-banner tone-caught-grace';
-        this.mpStatusBannerEl.textContent = '🚨 TERTANGKAP WO! Digelandang ke Pos Satpam...';
-      } else if (snap.isCaught) {
+      if (snap.prisonerStatus === 'CARRIED') {
+        this.mpStatusBannerEl.style.display = 'none';
+      } else if (snap.prisonerStatus === 'JAILED') {
         this.mpStatusBannerEl.style.display = 'block';
         this.mpStatusBannerEl.className = 'mp-status-banner tone-jailed';
         this.mpStatusBannerEl.textContent =
-          '🚨 KAMU DI POS SATPAM! Tunggu rekan Penyusup membobol kunci kurungan!';
+          snap.totalPenyusupCount <= 1 && snap.timesJailed === 1
+            ? '🍢 POS SATPAM! Dekati gerbang & tekan CONGKEL GEMBOK (Tusuk Sate)!'
+            : '🔒 DI POS SATPAM! Rekanmu bisa copet kunci sabuk belakang WO untuk membebaskanmu!';
       } else if (snap.woDangerIntensity > 0.1) {
         this.mpStatusBannerEl.style.display = 'block';
         this.mpStatusBannerEl.className = 'mp-status-banner tone-danger';
@@ -4638,6 +5070,305 @@ export class KondanganGameScene {
       }
     }
   }
+
+  // ============================================================================
+  // CARRY TO JAIL, MERONTA! STRUGGLE & 3-STAGE TUSUK SATE LOCKPICK HELPERS
+  // ============================================================================
+
+  private resetCarryAndJailUiState(): void {
+    this.syncMerontaOverlay(false, 0);
+    this.closeLockpickMiniGame();
+    if (this.woBeaconEl) {
+      this.woBeaconEl.classList.remove('open', 'tone-noise');
+    }
+  }
+
+  private syncMerontaOverlay(visible: boolean, pct: number): void {
+    if (!this.merontaOverlayEl || !this.merontaFillEl || !this.merontaPctEl) return;
+    this.merontaOverlayEl.classList.toggle('open', visible);
+    if (!visible) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    this.merontaFillEl.style.width = `${clamped}%`;
+    this.merontaPctEl.textContent = `${clamped}%`;
+    void this.merontaTapBtnEl;
+  }
+
+  private startSoloCaptureSequence(preferredWoId?: string): void {
+    if (this.soloPrisonerStatus !== 'FREE') return;
+    if (this.soloSeatedChair) this.standUpFromSoloChair(false);
+    if (this.activeHidingSpot) this.exitHidingSpot(false);
+    this.holdTargetPickup = null;
+    this.holdProgress = 0;
+    this.syncHoldRingUi(false, 0, '');
+
+    const woId = this.ai.startCarryPlayer(this.playerPos, preferredWoId);
+    if (!woId) return;
+
+    this.soloCarrierWoId = woId;
+    this.soloPrisonerStatus = 'CARRIED';
+    this.soloStrugglePct = 0;
+    this.sound.playWhistleBlast();
+    this.sound.playCrowdGasp();
+    this.cameraController.triggerShake(0.28, 0.42);
+    this.vfx.spawnComicPopup('🚨 DIGENDONG WO!', 'alert', this.playerPos);
+    this.showToast('🚨 TERTANGKAP! Tap cepat MERONTA! / SPACE sebelum sampai Pos Satpam!', 'twist');
+  }
+
+  private tapSoloStruggle(): void {
+    if (this.soloPrisonerStatus !== 'CARRIED') return;
+    this.soloStrugglePct = Math.min(100, this.soloStrugglePct + 7.5);
+    this.sound.playWiggleTick(this.soloStrugglePct / 100);
+    this.cameraController.triggerShake(0.05, 0.08);
+    this.syncMerontaOverlay(true, this.soloStrugglePct);
+
+    if (this.soloStrugglePct >= 100) {
+      // Kicked free! Stun carrying WO 2.5s, grant Budi 2.0s speed boost + 3.0s grab immunity!
+      const woPos = this.ai.stunCarryingWo(this.playerPos);
+      this.soloPrisonerStatus = 'FREE';
+      this.soloCarrierWoId = null;
+      this.soloStrugglePct = 0;
+      this.soloSpeedBoostTimer = 2.0;
+      this.soloGrabImmunityTimer = 3.0;
+      this.suspicion.setValue(55);
+      this.syncMerontaOverlay(false, 0);
+      this.sound.playBreakFree();
+
+      const dropX = (woPos ? woPos.x : this.playerPos.x) + 1.05;
+      const dropZ = (woPos ? woPos.z : this.playerPos.z) + 0.65;
+      const safe = this.collision.resolveCircle(dropX, dropZ, 0.38, this.colScratch);
+      this.playerPos.set(safe.x, 0, safe.z);
+      this.playerRig.root.position.copy(this.playerPos);
+      this.playerRig.setBodyVisible(this.cameraController.getMode() === 'tps');
+      this.cameraController.snapTo(this.playerPos, this.playerRotY);
+      this.vfx.spawnComicPopup('💥 AW! LICIN!', 'gold', this.playerPos);
+      this.showToast('⚡ BERHASIL MERONTA! WO Stun 2.5d — KABUR! (Speed Boost 2d!)', 'good');
+    }
+  }
+
+  private finishSoloLockIn(): void {
+    const woId = this.soloCarrierWoId ?? this.ai.getActiveCarrierId();
+    this.soloCarrierWoId = null;
+    this.soloStrugglePct = 0;
+    this.syncMerontaOverlay(false, 0);
+    this.sound.playPadlockSlam();
+    this.builtMap.posSatpam?.setGateOpen(false);
+    this.builtMap.posSatpam?.triggerGateBang();
+    this.soloTimesJailed += 1;
+
+    if (woId) {
+      this.ai.finishCarryLockIn(woId);
+    }
+
+    const cellSpawn = this.builtMap.posSatpam?.config.cellSpawn ?? POS_SATPAM_POS;
+    this.playerPos.set(cellSpawn.x, 0, cellSpawn.z);
+    this.playerRotY = Math.PI / 2;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerRig.setBodyVisible(this.cameraController.getMode() === 'tps');
+    this.cameraController.snapTo(this.playerPos, this.playerRotY);
+
+    if (this.soloTimesJailed >= 2) {
+      // 2nd time jailed -> Trigger WO Victory / "Masuk Lambe Kondangan" ending cleanly!
+      this.soloPrisonerStatus = 'JAILED';
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.caughtFocusPos = this.ai.triggerWhistleCatch(this.playerPos);
+      this.cameraController.triggerShake(0.28, 0.45);
+      this.gameState.triggerCaughtCinematic({
+        elapsedSeconds: this.gameState.getElapsedSeconds(),
+        finalSuspicion: 100,
+        peakSuspicion: 100,
+        hasNameTag: this.missions.hasDisguiseTag(),
+        currentAct: this.missions.getCurrentAct(),
+      });
+      return;
+    }
+
+    // 1st time jailed -> Second Chance Escape inside Pos Satpam!
+    this.soloPrisonerStatus = 'JAILED';
+    this.suspicion.setValue(40);
+    this.showToast(
+      '🔒 DIKUNCI DI POS SATPAM! Dekati gerbang & tekan CONGKEL GEMBOK (Tusuk Sate) untuk kabur!',
+      'twist',
+    );
+  }
+
+  private openLockpickMiniGame(): void {
+    if (this.lockpickActive || !this.lockpickOverlayEl) return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.lockpickActive = true;
+    this.lockpickStage = 0;
+    this.lockpickNeedleDeg = 0;
+    this.lockpickFlashTimer = 0;
+    this.setupLockpickStageArc(0);
+    this.syncLockpickPinsUi();
+    this.lockpickOverlayEl.classList.add('open');
+    this.sound.playUiClick();
+  }
+
+  private closeLockpickMiniGame(): void {
+    if (!this.lockpickActive) return;
+    this.lockpickActive = false;
+    this.lockpickOverlayEl?.classList.remove('open');
+    this.lockpickCardEl?.classList.remove('miss-flash', 'hit-flash');
+  }
+
+  private setupLockpickStageArc(stage: number): void {
+    const spans = [64, 52, 42];
+    this.lockpickZoneSpanDeg = spans[stage] ?? 42;
+    this.lockpickZoneStartDeg = 75 + Math.floor(Math.random() * 200);
+    if (this.lockpickZoneArcEl) {
+      const circumference = 2 * Math.PI * 70; // r=70 => 439.82
+      const arcLen = (this.lockpickZoneSpanDeg / 360) * circumference;
+      this.lockpickZoneArcEl.style.strokeDasharray = `${arcLen.toFixed(1)} ${circumference.toFixed(1)}`;
+      this.lockpickZoneArcEl.setAttribute(
+        'transform',
+        `rotate(${(-90 + this.lockpickZoneStartDeg).toFixed(1)} 90 90)`,
+      );
+    }
+  }
+
+  private syncLockpickPinsUi(): void {
+    this.lockpickPinEls.forEach((el, idx) => {
+      const done = idx < this.lockpickStage;
+      el.classList.toggle('done', done);
+      el.textContent = done ? '✓' : String(idx + 1);
+    });
+  }
+
+  private updateLockpickRing(dt: number): void {
+    const speeds = [165, 195, 228]; // degrees/sec per stage
+    const spd = speeds[this.lockpickStage] ?? 228;
+    this.lockpickNeedleDeg = (this.lockpickNeedleDeg + spd * dt) % 360;
+    if (this.lockpickNeedleEl) {
+      this.lockpickNeedleEl.setAttribute(
+        'transform',
+        `rotate(${this.lockpickNeedleDeg.toFixed(1)} 90 90)`,
+      );
+    }
+    if (this.lockpickFlashTimer > 0) {
+      this.lockpickFlashTimer = Math.max(0, this.lockpickFlashTimer - dt);
+      if (this.lockpickFlashTimer === 0) {
+        this.lockpickCardEl?.classList.remove('miss-flash', 'hit-flash');
+      }
+    }
+  }
+
+  private handleLockpickAttempt(): void {
+    if (!this.lockpickActive) return;
+    const deg = ((this.lockpickNeedleDeg % 360) + 360) % 360;
+    const start = this.lockpickZoneStartDeg;
+    const end = (start + this.lockpickZoneSpanDeg) % 360;
+    const inArc =
+      start < end ? deg >= start && deg <= end : deg >= start || deg <= end;
+
+    if (inArc) {
+      this.lockpickStage += 1;
+      this.syncLockpickPinsUi();
+      this.lockpickCardEl?.classList.remove('miss-flash');
+      this.lockpickCardEl?.classList.add('hit-flash');
+      this.lockpickFlashTimer = 0.25;
+
+      if (this.lockpickStage >= 3) {
+        // 3/3 Success! Pop padlock open & escape as BURONAN!
+        this.closeLockpickMiniGame();
+        if (this.mpModeActive) {
+          this.mpController.completeSoloLockpickEscape();
+        } else {
+          this.completeSoloLockpickEscape();
+        }
+      } else {
+        this.sound.playLockpickTick(this.lockpickStage);
+        this.setupLockpickStageArc(this.lockpickStage);
+      }
+    } else {
+      // Missed the green arc -> Loud metallic KLANG! + WO Noise Ping!
+      this.lockpickCardEl?.classList.remove('hit-flash');
+      this.lockpickCardEl?.classList.add('miss-flash');
+      this.lockpickFlashTimer = 0.35;
+      if (this.mpModeActive) {
+        this.mpController.reportLockpickNoiseMiss(this.playerPos);
+        this.showToast('🔊 KLANG!! Tusuk sate meleset — Staff WO dengar suara di Pos Satpam!', 'twist');
+      } else {
+        this.sound.playLockpickClang();
+        this.builtMap.posSatpam?.triggerGateBang();
+        this.cameraController.triggerShake(0.18, 0.25);
+        const dropOff = this.builtMap.posSatpam?.config.dropOffPosition ?? POS_SATPAM_DROPOFF_POS;
+        this.ai.alertNearestWoToPosSatpam(dropOff);
+        this.showToast('🔊 KLANG!! Gembok berbunyi nyaring — Staff WO menoleh ke Pos Satpam!', 'twist');
+      }
+    }
+  }
+
+  private completeSoloLockpickEscape(): void {
+    this.sound.playPadlockOpen();
+    this.builtMap.posSatpam?.setGateOpen(true);
+    this.soloGateAutoCloseTimer = 4.5;
+    this.soloPrisonerStatus = 'FREE';
+    this.soloSpeedBoostTimer = 2.0;
+    this.soloGrabImmunityTimer = 2.5;
+    this.suspicion.setValue(40);
+
+    const rel = this.builtMap.posSatpam?.config.releasePosition ?? POS_SATPAM_RELEASE_POS;
+    this.playerPos.set(rel.x, 0, rel.z);
+    this.playerRotY = Math.PI / 2;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.cameraController.snapTo(this.playerPos, this.playerRotY);
+    this.vfx.spawnConfettiBurst(this.playerPos, 20);
+    this.vfx.spawnComicPopup('🍢 BURONAN!', 'gold', this.playerPos);
+    this.showToast(
+      '🍢 GEMBOK JEBOL! Status: BURONAN (Kesempatan Terakhir!) — Semua progres misi aman!',
+      'good',
+    );
+  }
+
+  private updateWoBeaconHud(): void {
+    if (!this.woBeaconEl || !this.woBeaconArrowEl || !this.woBeaconTextEl) return;
+    if (!this.mpModeActive || this.mpController.getLocalRole() !== 'wo') {
+      this.woBeaconEl.classList.remove('open', 'tone-noise');
+      return;
+    }
+    const snap = this.mpController.getHudSnapshot();
+    const target = this.builtMap.posSatpam?.config.dropOffPosition ?? POS_SATPAM_DROPOFF_POS;
+
+    if (snap.isCarryingPrisoner) {
+      const dx = target.x - this.playerPos.x;
+      const dz = target.z - this.playerPos.z;
+      const dist = Math.round(Math.hypot(dx, dz));
+      const ang = Math.atan2(dx, dz);
+      let rel = this.cameraController.getYaw() - ang;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      this.woBeaconArrowEl.style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
+      this.woBeaconTextEl.textContent = `Antar ke POS SATPAM (${dist}m)`;
+      this.woBeaconEl.classList.remove('tone-noise');
+      this.woBeaconEl.classList.add('open');
+    } else if (snap.woNoisePingActive) {
+      const dx = target.x - this.playerPos.x;
+      const dz = target.z - this.playerPos.z;
+      const dist = Math.round(Math.hypot(dx, dz));
+      const ang = Math.atan2(dx, dz);
+      let rel = this.cameraController.getYaw() - ang;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      this.woBeaconArrowEl.style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
+      this.woBeaconTextEl.textContent = `🔊 Suara dari Pos Satpam! (${dist}m)`;
+      this.woBeaconEl.classList.add('open', 'tone-noise');
+    } else {
+      this.woBeaconEl.classList.remove('open', 'tone-noise');
+    }
+  }
+
+  private readonly handleLockpickKeyDown = (e: KeyboardEvent): void => {
+    if (!this.lockpickActive || e.repeat) return;
+    if (e.code === 'Space' || e.code === 'KeyE') {
+      e.preventDefault();
+      this.handleLockpickAttempt();
+    } else if (e.code === 'Escape') {
+      e.preventDefault();
+      this.closeLockpickMiniGame();
+    }
+  };
 
   private toggleFullscreen(): void {
     try {

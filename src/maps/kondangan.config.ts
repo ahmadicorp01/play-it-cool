@@ -507,6 +507,15 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
   },
   zones: [
     {
+      id: 'POS_SATPAM',
+      label: 'Pos Satpam Kondangan',
+      kind: 'pos_satpam',
+      bounds: { minX: -20.6, maxX: -16.8, minZ: 11.6, maxZ: 14.8 },
+      center: { x: -18.8, y: 0, z: 13.2 },
+      radius: 2.2,
+      stealthBonus: 0,
+    },
+    {
       id: 'OUTDOOR_PARKIRAN',
       label: 'Zone 1: Parkiran & Gerbang Janur',
       kind: 'parking_outdoor',
@@ -978,6 +987,16 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
         style: 'vip_gold',
       },
     ],
+  },
+  posSatpam: {
+    center: { x: -18.8, y: 0, z: 13.2 },
+    interiorBounds: { minX: -19.55, maxX: -17.55, minZ: 12.18, maxZ: 14.22 },
+    cellSpawn: { x: -18.8, y: 0, z: 13.2 },
+    dropOffPosition: { x: -15.5, y: 0, z: 13.2 },
+    dropOffRadius: 1.75,
+    gatePosition: { x: -17.15, y: 0, z: 13.2 },
+    releasePosition: { x: -15.45, y: 0, z: 13.2 },
+    gateFacingYaw: Math.PI / 2,
   },
   objectives: {
     targetZuppaCount: 1,

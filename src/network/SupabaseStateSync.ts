@@ -7,6 +7,7 @@ import type {
   IStateSync,
   ItemType,
   PlayerActionInput,
+  PrisonerStatus,
   StateSyncListener,
 } from '../types/game.types';
 import type { McChaosEventId } from '../systems/WeddingEventDirector';
@@ -67,6 +68,20 @@ export interface CompactPlayerPacket {
   pk?: 0 | 1;
   /** Optional Hitman-Lite disguise code: 0=batik_tamu, 1=kru_katering, 2=staff_wo */
   dg?: 0 | 1 | 2;
+  /** Prisoner status: 0=FREE, 1=CARRIED, 2=JAILED */
+  st?: 0 | 1 | 2;
+  /** Number of times locked inside Pos Satpam */
+  tj?: number;
+  /** Carrier WO ID when status === CARRIED */
+  cb?: string;
+  /** True if Penyusup stole a WO jail key */
+  hk?: 0 | 1;
+  /** Struggle progress 0..100 when CARRIED */
+  sp?: number;
+  /** True if Staff WO currently has their rear-belt jail key */
+  jk?: 0 | 1;
+  /** Remaining stun duration in tenths of a second (clock-skew safe) */
+  sr?: number;
   ts: number;
 }
 
@@ -87,6 +102,8 @@ export interface CompactNpcSnapshotPacket {
   mc: number;
   /** MC event remaining tenths of a second */
   mt: number;
+  /** Pos Satpam swing gate open state (0=locked, 1=open) */
+  go?: 0 | 1;
 }
 
 export interface MpObjectiveActionPacket {
@@ -154,6 +171,36 @@ export interface MpEmoteBroadcastPacket {
   emoteId: 'nod' | 'phone' | 'pose' | 'fan';
 }
 
+export type MpJailActionKind =
+  | 'grab'
+  | 'break_free'
+  | 'splash_rescue'
+  | 'lock_in'
+  | 'pickpocket_silent'
+  | 'key_respawn'
+  | 'gate_unlock'
+  | 'lockpick_escape'
+  | 'gate_bang';
+
+export interface MpJailActionPacket {
+  kind: MpJailActionKind;
+  actorId: string;
+  targetId?: string;
+  woId?: string;
+  rescuedIds?: string[];
+  timesJailed?: number;
+  x?: number;
+  z?: number;
+}
+
+/** Sent ONLY on missed Tusuk Sate lockpick skill-check (NEVER on silent key pickpocket!) */
+export interface MpLockpickNoisePingPacket {
+  type: 'LOCKPICK_NOISE_PING';
+  playerId: string;
+  x: number;
+  z: number;
+}
+
 export interface MpPlayerRoundStats {
   id: string;
   nickname: string;
@@ -200,6 +247,13 @@ export interface RemotePlayerTransform {
   skin: number;
   pocketLoot?: boolean;
   disguiseId?: DisguiseId;
+  prisonerStatus: PrisonerStatus;
+  timesJailed: number;
+  carriedById: string | null;
+  hasStolenKey: boolean;
+  strugglePct: number;
+  hasJailKey: boolean;
+  stunUntil: number;
   timestamp: number;
 }
 
@@ -220,6 +274,7 @@ export interface DecodedNpcSnapshot {
   remixRemaining: number;
   mcEvent: McChaosEventId | null;
   mcEventRemaining: number;
+  posSatpamGateOpen: boolean;
 }
 
 export interface SupabaseSyncCallbacks {
@@ -236,6 +291,8 @@ export interface SupabaseSyncCallbacks {
   onRescueAction?: (packet: MpRescueActionPacket) => void;
   onEscapeAction?: (packet: MpEscapeActionPacket) => void;
   onEmoteAction?: (packet: MpEmoteBroadcastPacket) => void;
+  onJailAction?: (packet: MpJailActionPacket) => void;
+  onLockpickNoisePing?: (packet: MpLockpickNoisePingPacket) => void;
   onMatchEnd?: (packet: MpMatchEndPacket) => void;
   onReturnToLobby?: () => void;
 }
@@ -253,7 +310,23 @@ const ANIM_TABLE: readonly AnimationState[] = [
   'whistle',
   'sit',
   'dance',
+  'carried',
+  'carrying',
+  'stunned',
 ];
+
+export function encodePrisonerStatus(st: PrisonerStatus): 0 | 1 | 2 {
+  if (st === 'CARRIED') return 1;
+  if (st === 'JAILED') return 2;
+  return 0;
+}
+
+export function decodePrisonerStatus(code: number | undefined, fallbackCaught = false): PrisonerStatus {
+  if (code === 1) return 'CARRIED';
+  if (code === 2) return 'JAILED';
+  if (code === 0) return 'FREE';
+  return fallbackCaught ? 'JAILED' : 'FREE';
+}
 
 const ITEM_TABLE: readonly ItemType[] = [
   'none',
@@ -550,6 +623,13 @@ export class SupabaseStateSync implements IStateSync {
         skin: pkt.sk,
         pocketLoot: pkt.pk === 1,
         disguiseId: decodeDisguiseId(pkt.dg),
+        prisonerStatus: decodePrisonerStatus(pkt.st, pkt.c === 1),
+        timesJailed: typeof pkt.tj === 'number' ? pkt.tj : 0,
+        carriedById: typeof pkt.cb === 'string' && pkt.cb.length > 0 ? pkt.cb : null,
+        hasStolenKey: pkt.hk === 1,
+        strugglePct: typeof pkt.sp === 'number' ? pkt.sp : 0,
+        hasJailKey: pkt.jk !== 0,
+        stunUntil: typeof pkt.sr === 'number' && pkt.sr > 0 ? performance.now() + pkt.sr * 100 : 0,
         timestamp: pkt.ts,
       };
 
@@ -595,6 +675,7 @@ export class SupabaseStateSync implements IStateSync {
         remixRemaining: pkt.rx / 10,
         mcEvent: decodeMcEvent(pkt.mc),
         mcEventRemaining: pkt.mt / 10,
+        posSatpamGateOpen: pkt.go === 1,
       });
     });
 
@@ -651,6 +732,18 @@ export class SupabaseStateSync implements IStateSync {
     channel.on('broadcast', { event: 'em' }, ({ payload }) => {
       if (payload) {
         this.callbacks.onEmoteAction?.(payload as MpEmoteBroadcastPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'jp' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onJailAction?.(payload as MpJailActionPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'ln' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onLockpickNoisePing?.(payload as MpLockpickNoisePingPacket);
       }
     });
 
@@ -789,6 +882,13 @@ export class SupabaseStateSync implements IStateSync {
       skin: number;
       pocketLoot?: boolean;
       disguiseId?: DisguiseId;
+      prisonerStatus?: PrisonerStatus;
+      timesJailed?: number;
+      carriedById?: string | null;
+      hasStolenKey?: boolean;
+      strugglePct?: number;
+      hasJailKey?: boolean;
+      stunRemaining?: number;
     },
     force = false,
   ): void {
@@ -799,6 +899,7 @@ export class SupabaseStateSync implements IStateSync {
     }
     this.lastPlayerBroadcastMs = now;
 
+    const status = data.prisonerStatus ?? (data.isCaught ? 'JAILED' : 'FREE');
     const pkt: CompactPlayerPacket = {
       id: this.localPlayerId,
       x: round2(data.x),
@@ -808,12 +909,19 @@ export class SupabaseStateSync implements IStateSync {
       h: encodeItem(data.heldItem),
       e: encodeEmote(data.emote),
       rl: data.role === 'wo' ? 1 : 0,
-      c: data.isCaught ? 1 : 0,
+      c: status === 'JAILED' ? 1 : 0,
       m: data.isMimic ? 1 : 0,
       es: data.escaped ? 1 : 0,
       sk: data.skin,
       pk: data.pocketLoot ? 1 : 0,
       dg: data.disguiseId ? encodeDisguiseId(data.disguiseId) : 0,
+      st: encodePrisonerStatus(status),
+      tj: data.timesJailed ?? 0,
+      cb: data.carriedById ?? undefined,
+      hk: data.hasStolenKey ? 1 : 0,
+      sp: data.strugglePct ? Math.round(data.strugglePct) : 0,
+      jk: data.hasJailKey === false ? 0 : 1,
+      sr: data.stunRemaining && data.stunRemaining > 0.05 ? Math.round(data.stunRemaining * 10) : 0,
       ts: Math.round(now),
     };
 
@@ -833,6 +941,7 @@ export class SupabaseStateSync implements IStateSync {
       remixRemaining: number;
       mcEvent: McChaosEventId | null;
       mcEventRemaining: number;
+      posSatpamGateOpen?: boolean;
     },
     force = false,
   ): void {
@@ -858,6 +967,7 @@ export class SupabaseStateSync implements IStateSync {
       rx: Math.max(0, Math.round(data.remixRemaining * 10)),
       mc: encodeMcEvent(data.mcEvent),
       mt: Math.max(0, Math.round(data.mcEventRemaining * 10)),
+      go: data.posSatpamGateOpen ? 1 : 0,
     };
 
     this.sendBroadcast('n', pkt);
@@ -893,6 +1003,15 @@ export class SupabaseStateSync implements IStateSync {
 
   public broadcastEmoteAction(packet: MpEmoteBroadcastPacket): void {
     this.sendBroadcast('em', packet);
+  }
+
+  public broadcastJailAction(packet: MpJailActionPacket): void {
+    this.sendBroadcast('jp', packet);
+  }
+
+  /** Broadcasts ONLY on missed Tusuk Sate skill-check — NEVER on silent key pickpocket! */
+  public broadcastLockpickNoisePing(packet: MpLockpickNoisePingPacket): void {
+    this.sendBroadcast('ln', packet);
   }
 
   public broadcastMatchEnd(packet: MpMatchEndPacket): void {

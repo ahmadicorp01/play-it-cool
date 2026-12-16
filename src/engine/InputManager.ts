@@ -241,7 +241,19 @@ export class InputManager {
     let iconKey: GameIconName = 'interact';
     if (label) {
       const upper = label.toUpperCase();
-      if (upper.includes('DUDUK') || upper.includes('BERDIRI') || upper.includes('SIT')) {
+      if (upper.includes('MERONTA')) {
+        iconKey = 'struggle';
+      } else if (upper.includes('COPET')) {
+        iconKey = 'key';
+      } else if (upper.includes('BUKA GEMBOK')) {
+        iconKey = 'unlock';
+      } else if (upper.includes('CONGKEL')) {
+        iconKey = 'lockpick';
+      } else if (upper.includes('SPLASH') || upper.includes('LEMPAR')) {
+        iconKey = 'splash';
+      } else if (upper.includes('GEDOR') || upper.includes('POS SATPAM')) {
+        iconKey = 'jail';
+      } else if (upper.includes('DUDUK') || upper.includes('BERDIRI') || upper.includes('SIT')) {
         iconKey = 'sit';
       } else if (upper.includes('NIMBRUNG')) {
         iconKey = 'quickChat';

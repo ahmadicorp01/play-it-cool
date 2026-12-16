@@ -33,9 +33,29 @@ interface SparkleCluster {
   active: boolean;
 }
 
+interface ConfettiSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  vrx: number;
+  vry: number;
+  age: number;
+  duration: number;
+  color: THREE.Color;
+}
+
 const MAX_SWEAT_DROPS = 16;
 const MAX_SPARKLES = 36;
 const SPARKLES_PER_CLUSTER = 6;
+const MAX_CONFETTI = 64;
+const CONFETTI_PALETTE = [0xffd84d, 0xfff3b0, 0xff7c5c, 0x5de696, 0xffe478];
 
 function createComicTextTexture(text: string, tone: ComicPopupTone): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -116,6 +136,10 @@ export class VFXManager {
   private readonly sparkleInst: THREE.InstancedMesh;
   private sparkleAllocated = 0;
 
+  // Pooled 1-DC InstancedMesh for Golden Confetti Task Completion Bursts!
+  private readonly confettiSlots: ConfettiSlot[] = [];
+  private readonly confettiInst: THREE.InstancedMesh;
+
   private readonly woAlertSprite: THREE.Sprite;
   private vignetteEl: HTMLDivElement | null = null;
   private lastVignetteOpacity = '';
@@ -167,6 +191,39 @@ export class VFXManager {
     this.sparkleInst.count = 0;
     this.scene.add(this.sparkleInst);
 
+    // 2b. Pooled Golden Confetti Burst InstancedMesh (1 DC!)
+    const confGeo = new THREE.PlaneGeometry(0.11, 0.065);
+    const confMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+    });
+    this.confettiInst = new THREE.InstancedMesh(confGeo, confMat, MAX_CONFETTI);
+    this.confettiInst.frustumCulled = false;
+    this.confettiInst.castShadow = false;
+    this.confettiInst.receiveShadow = false;
+    this.confettiInst.count = 0;
+    this.scene.add(this.confettiInst);
+
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      this.confettiSlots.push({
+        active: false,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        vrx: 0,
+        vry: 0,
+        age: 0,
+        duration: 1.4,
+        color: new THREE.Color(CONFETTI_PALETTE[i % CONFETTI_PALETTE.length]),
+      });
+    }
+
     // 3. Reusable crisp 3D "!" alert icon above detecting WO guards
     const alertTex = createComicTextTexture('❗', 'alert');
     const alertMat = new THREE.SpriteMaterial({
@@ -181,6 +238,35 @@ export class VFXManager {
     this.scene.add(this.woAlertSprite);
 
     this.mountVignette();
+  }
+
+  /**
+   * Pops a crisp burst of fluttering golden confetti particles (e.g. on task completion!).
+   */
+  public spawnConfettiBurst(worldPos: THREE.Vector3, count = 24): void {
+    let spawned = 0;
+    for (let i = 0; i < MAX_CONFETTI && spawned < count; i++) {
+      const s = this.confettiSlots[i];
+      if (s.active) continue;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.1 + Math.random() * 2.1;
+      s.active = true;
+      s.x = worldPos.x + (Math.random() - 0.5) * 0.35;
+      s.y = worldPos.y + 1.25 + Math.random() * 0.3;
+      s.z = worldPos.z + (Math.random() - 0.5) * 0.35;
+      s.vx = Math.cos(angle) * speed;
+      s.vy = 2.4 + Math.random() * 2.1;
+      s.vz = Math.sin(angle) * speed;
+      s.rx = Math.random() * Math.PI;
+      s.ry = Math.random() * Math.PI;
+      s.rz = Math.random() * Math.PI;
+      s.vrx = (Math.random() - 0.5) * 11;
+      s.vry = (Math.random() - 0.5) * 11;
+      s.age = 0;
+      s.duration = 1.15 + Math.random() * 0.55;
+      s.color.setHex(CONFETTI_PALETTE[(spawned + Math.floor(Math.random() * 3)) % CONFETTI_PALETTE.length]);
+      spawned++;
+    }
   }
 
   public spawnComicPopup(text: string, tone: ComicPopupTone, worldPos: THREE.Vector3): void {
@@ -261,6 +347,10 @@ export class VFXManager {
       this.sweatSlots[i].active = false;
     }
     this.sweatInst.count = 0;
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      this.confettiSlots[i].active = false;
+    }
+    this.confettiInst.count = 0;
     this.woAlertSprite.visible = false;
     this.setVignetteOpacity('0');
   }
@@ -383,6 +473,42 @@ export class VFXManager {
       this.sparkleInst.instanceMatrix.needsUpdate = true;
     }
 
+    // 4b. Animate fluttering Golden Confetti Burst particles (1 DC!)
+    let activeConfetti = 0;
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      const c = this.confettiSlots[i];
+      if (!c.active) continue;
+      c.age += dt;
+      if (c.age >= c.duration) {
+        c.active = false;
+        continue;
+      }
+      // Air drag + gentle gravity flutter
+      const drag = Math.exp(-2.2 * dt);
+      c.vx *= drag;
+      c.vz *= drag;
+      c.vy = Math.max(-1.6, c.vy - 4.8 * dt);
+      c.x += c.vx * dt;
+      c.y = Math.max(0.03, c.y + c.vy * dt);
+      c.z += c.vz * dt;
+      c.rx += c.vrx * dt;
+      c.ry += c.vry * dt;
+
+      const fade = c.age > c.duration * 0.72 ? 1 - (c.age - c.duration * 0.72) / (c.duration * 0.28) : 1;
+      this.dummy.position.set(c.x, c.y, c.z);
+      this.dummy.rotation.set(c.rx, c.ry, c.rz);
+      this.dummy.scale.setScalar(Math.max(0.01, fade));
+      this.dummy.updateMatrix();
+      this.confettiInst.setMatrixAt(activeConfetti, this.dummy.matrix);
+      this.confettiInst.setColorAt(activeConfetti, c.color);
+      activeConfetti++;
+    }
+    this.confettiInst.count = activeConfetti;
+    if (activeConfetti > 0) {
+      this.confettiInst.instanceMatrix.needsUpdate = true;
+      if (this.confettiInst.instanceColor) this.confettiInst.instanceColor.needsUpdate = true;
+    }
+
     // 5. Pulsing red comic screen vignette when Suspicion > 75% (dirty-checked!)
     if (suspicion > 75) {
       const severity = Math.min(1, (suspicion - 75) / 25);
@@ -405,6 +531,9 @@ export class VFXManager {
     this.scene.remove(this.sparkleInst);
     this.sparkleInst.geometry.dispose();
     (this.sparkleInst.material as THREE.Material).dispose();
+    this.scene.remove(this.confettiInst);
+    this.confettiInst.geometry.dispose();
+    (this.confettiInst.material as THREE.Material).dispose();
     this.scene.remove(this.woAlertSprite);
     if (this.vignetteEl && this.vignetteEl.parentElement) {
       this.vignetteEl.parentElement.removeChild(this.vignetteEl);

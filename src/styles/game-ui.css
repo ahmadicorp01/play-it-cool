@@ -3199,45 +3199,141 @@ canvas {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .mp-task-chip {
   font-family: var(--font-display);
-  font-size: 13.5px;
-  font-weight: 700;
-  padding: 5px 12px;
+  font-size: 14.5px;
+  font-weight: 800;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(255, 251, 242, 0.96);
+  background: rgba(255, 251, 242, 0.98);
   color: var(--espresso);
-  border: 2.5px solid var(--espresso);
-  box-shadow: 0 3px 0 rgba(61, 33, 16, 0.78);
-  letter-spacing: 0.15px;
+  border: 2.8px solid var(--espresso);
+  box-shadow: 0 3.5px 0 rgba(61, 33, 16, 0.85), 0 6px 12px rgba(24, 12, 4, 0.22);
+  letter-spacing: 0.2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .mp-task-chip.done {
-  background: #63e696;
-  color: #134e2a;
+  background: linear-gradient(180deg, #74f0a4 0%, #48cf7e 100%);
+  color: #0e4222;
+  border-color: #14532d;
+  box-shadow: 0 3px 0 #14532d, 0 0 12px rgba(88, 230, 143, 0.45);
   text-decoration: line-through;
 }
 
 .mp-task-chip.escape-now {
-  background: linear-gradient(180deg, #ffd65a 0%, #f29d18 100%);
+  background: linear-gradient(180deg, #ffe268 0%, #f59c14 100%);
   color: #3d2007;
-  font-size: 14px;
-  padding: 6px 16px;
-  animation: pulseUrgent 0.7s infinite alternate;
+  font-size: 15.5px;
+  padding: 8px 20px;
+  border: 3px solid var(--espresso);
+  box-shadow:
+    0 4px 0 var(--espresso),
+    0 0 24px rgba(255, 212, 68, 0.85);
+  animation: escapeGoldPulse 0.65s ease-in-out infinite alternate;
 }
 
-.mp-mimic-toggle-btn {
+@keyframes escapeGoldPulse {
+  from {
+    transform: scale(1);
+    box-shadow: 0 4px 0 var(--espresso), 0 0 16px rgba(255, 212, 68, 0.65);
+  }
+  to {
+    transform: scale(1.06);
+    box-shadow: 0 4px 0 var(--espresso), 0 0 32px rgba(255, 224, 90, 0.98);
+  }
+}
+
+.mp-left-action-stack {
   position: fixed;
-  left: 16px;
+  left: 14px;
   top: 14px;
   z-index: 28;
-  padding: 9px 14px;
-  font-size: 13.5px;
-  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.mp-mimic-toggle-btn,
+.mp-pocket-toggle-btn,
+.mp-detective-btn {
+  padding: 8px 13px;
+  font-size: 13px;
+  border-radius: 15px;
   pointer-events: auto;
+}
+
+.mp-detective-btn.on-cd {
+  opacity: 0.65;
+  filter: grayscale(0.45);
+}
+
+.mp-quickchat-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: auto;
+}
+
+.mp-quickchat-trigger {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mp-quickchat-popover {
+  position: absolute;
+  top: 0;
+  left: 48px;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgba(255, 250, 240, 0.96);
+  border: 3px solid var(--espresso);
+  box-shadow: 0 5px 0 rgba(61, 33, 16, 0.85), 0 12px 24px rgba(0, 0, 0, 0.28);
+  min-width: 210px;
+  z-index: 32;
+}
+
+.mp-quickchat-shell.open .mp-quickchat-popover {
+  display: flex;
+}
+
+.mp-qc-item {
+  justify-content: flex-start;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  border-radius: 11px;
+  gap: 6px;
+}
+
+.mp-qc-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--espresso);
+  color: #fffaf0;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
 }
 
 .mp-status-banner {

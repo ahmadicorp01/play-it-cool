@@ -39,12 +39,13 @@ import {
 } from '../systems/MissionSystem';
 import { SuspicionSystem } from '../systems/SuspicionSystem';
 import { EmoteSystem, type TacticalEmoteId } from '../systems/EmoteSystem';
-import { AISystem } from '../systems/AISystem';
+import { AISystem, clampOutsidePelaminan } from '../systems/AISystem';
 import { GameStateManager, formatMatchTime } from '../systems/GameStateManager';
 import { WeddingEventDirector } from '../systems/WeddingEventDirector';
 import { MainMenuOverlay } from '../ui/MainMenuOverlay';
 import { PrologueOverlay } from '../ui/PrologueOverlay';
 import {
+  MP_QUICK_CHAT_LINES,
   SupabaseStateSync,
   sanitizeRoomCode,
   type MpMatchDurationMinutes,
@@ -99,6 +100,14 @@ export class KondanganGameScene {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hallGlow: THREE.PointLight;
   private readonly stageGlow: THREE.PointLight;
+  private readonly carpetBounceLight: THREE.PointLight;
+  private readonly kitchenFluoroLight: THREE.PointLight;
+  private readonly vipLuxuryLight: THREE.PointLight;
+  private readonly vipZuppaSpot: THREE.PointLight;
+  private readonly discoLights: THREE.PointLight[] = [];
+  private readonly woFlashlight: THREE.SpotLight;
+  private readonly woFlashlightTarget: THREE.Object3D;
+  private mpHitStopTimer = 0;
 
   private readonly collision = new CollisionSystem();
   private readonly pathfinder = new GridPathfinder();
@@ -132,8 +141,13 @@ export class KondanganGameScene {
   private mpLastHudRenderKey = '';
   private mpHudEl: HTMLDivElement | null = null;
   private mpMimicBtnEl: HTMLButtonElement | null = null;
+  private mpPocketBtnEl: HTMLButtonElement | null = null;
+  private mpDetectiveBtnEl: HTMLButtonElement | null = null;
+  private mpQuickChatShellEl: HTMLDivElement | null = null;
+  private mpQuickChatMenuOpen = false;
   private mpStatusBannerEl: HTMLDivElement | null = null;
   private mpDangerVignetteEl: HTMLDivElement | null = null;
+  private readonly seatedCamTargetScratch = new THREE.Vector3();
   private lastOfflinePracticeConfig: {
     role: MpRole;
     duration: MpMatchDurationMinutes;
@@ -291,14 +305,14 @@ export class KondanganGameScene {
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
-    // Warm Golden-Afternoon / Evening Indonesian Wedding Reception Atmosphere!
+    // Rich Evening Golden-Hour Indonesian Wedding Atmosphere (high visual contrast — never flat beige!)
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xf6cfa0);
-    this.scene.fog = new THREE.FogExp2(0xf4cfa0, 0.0135);
+    this.scene.background = new THREE.Color(0xebd2ad);
+    this.scene.fog = new THREE.FogExp2(0xe9cfa8, 0.0145);
 
     // Dual Eye-Level Camera (default FPS) + 3D First-Person Hand Viewmodel
     this.camera = new THREE.PerspectiveCamera(
@@ -315,12 +329,12 @@ export class KondanganGameScene {
     this.cameraController = new CameraController(this.camera, 'fps');
     this.cameraController.setWorldBounds(mapConfig.bounds);
 
-    // Cozy Golden-Hour + Glowing Reception String-Light Illumination (STRICTLY 1 shadow caster, 1024px!)
-    this.hemiLight = new THREE.HemisphereLight(0xffe7bd, 0x8e664a, 1.32);
+    // Multi-Zone Lighting Mood (STRICTLY 1 shadow caster 1024px — crisp shadows, glowing warm bulbs, distinct zones!)
+    this.hemiLight = new THREE.HemisphereLight(0xffdfb0, 0x5c3e2b, 0.78);
     this.hemiLight.position.set(0, 18, 0);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffd796, 2.05);
+    this.sunLight = new THREE.DirectionalLight(0xffd088, 1.55);
     this.sunLight.position.set(9, 15, 10);
     this.sunLight.shadow.mapSize.width = 1024;
     this.sunLight.shadow.mapSize.height = 1024;
@@ -336,21 +350,68 @@ export class KondanganGameScene {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    const rim = new THREE.DirectionalLight(0xffbe88, 0.56);
+    const rim = new THREE.DirectionalLight(0xffb478, 0.42);
     rim.castShadow = false;
     rim.position.set(-10, 6, -11);
     this.scene.add(rim);
 
-    // 2 subtle non-shadow warm amber PointLight accents under the overhead string lights
-    this.hallGlow = new THREE.PointLight(0xffbd63, 3.4, 28, 1.5);
-    this.hallGlow.position.set(0, 5.4, -1.5);
+    // Zone 2 (Aula Utama): Warm golden-amber festive overhead glow + subtle crimson carpet rim bounce
+    this.hallGlow = new THREE.PointLight(0xffb347, 5.6, 28, 1.45);
+    this.hallGlow.position.set(0, 5.2, -1.5);
     this.hallGlow.castShadow = false;
     this.scene.add(this.hallGlow);
 
-    this.stageGlow = new THREE.PointLight(0xffca7a, 3.2, 24, 1.5);
-    this.stageGlow.position.set(0, 5.0, -14.2);
+    this.carpetBounceLight = new THREE.PointLight(0xd9483b, 1.85, 18, 1.6);
+    this.carpetBounceLight.position.set(0, 1.25, 0.5);
+    this.carpetBounceLight.castShadow = false;
+    this.scene.add(this.carpetBounceLight);
+
+    this.stageGlow = new THREE.PointLight(0xffc864, 5.2, 22, 1.45);
+    this.stageGlow.position.set(0, 4.9, -14.2);
     this.stageGlow.castShadow = false;
     this.scene.add(this.stageGlow);
+
+    // Zone 3 (Dapur Katering West Wing): Cool crisp white-cyan fluorescent stealth backroom lighting!
+    this.kitchenFluoroLight = new THREE.PointLight(0xc2f0ff, 5.4, 23, 1.45);
+    this.kitchenFluoroLight.position.set(-20.0, 4.9, -4.5);
+    this.kitchenFluoroLight.castShadow = false;
+    this.scene.add(this.kitchenFluoroLight);
+
+    // Zone 4 (VIP Lounge East Wing): Rich moody warm luxury ambiance + golden Zuppa Pedestal spotlight!
+    this.vipLuxuryLight = new THREE.PointLight(0xffa63b, 4.5, 22, 1.5);
+    this.vipLuxuryLight.position.set(20.2, 4.8, -2.5);
+    this.vipLuxuryLight.castShadow = false;
+    this.scene.add(this.vipLuxuryLight);
+
+    this.vipZuppaSpot = new THREE.PointLight(0xffe06e, 6.8, 12.5, 1.4);
+    this.vipZuppaSpot.position.set(21.8, 4.2, -11.5);
+    this.vipZuppaSpot.castShadow = false;
+    this.scene.add(this.vipZuppaSpot);
+
+    // 3 Dynamic non-shadow Disco PointLights across Main Hall for "DANGDUT DISCO FEVER"!
+    const discoCoords: Array<[number, number, number]> = [
+      [-4.2, 4.6, -7.2],
+      [4.2, 4.6, -1.5],
+      [0.0, 4.6, 5.2],
+    ];
+    for (const [dx, dy, dz] of discoCoords) {
+      const dl = new THREE.PointLight(0xff2fd6, 0, 22, 1.35);
+      dl.position.set(dx, dy, dz);
+      dl.castShadow = false;
+      dl.visible = false;
+      this.scene.add(dl);
+      this.discoLights.push(dl);
+    }
+
+    // Crisp 3D SpotLight Flashlight attached to camera for Staff WO during "MATI LAMPU TOTAL"!
+    this.woFlashlight = new THREE.SpotLight(0xfff6dc, 8.2, 24, Math.PI / 5.4, 0.42, 1.3);
+    this.woFlashlight.position.set(0.14, -0.08, 0.05);
+    this.woFlashlight.castShadow = false;
+    this.woFlashlightTarget = new THREE.Object3D();
+    this.woFlashlightTarget.position.set(0, -0.14, -10.0);
+    this.camera.add(this.woFlashlight, this.woFlashlightTarget);
+    this.woFlashlight.target = this.woFlashlightTarget;
+    this.woFlashlight.visible = false;
 
     // Build enclosed golden-hour 4-Zone Map Kondangan
     const builder = new MapBuilder();
@@ -497,6 +558,9 @@ export class KondanganGameScene {
       onEmote: (id) => this.handleEmote(id),
       onToggleCamera: () => this.toggleCameraMode(),
       onToggleMimic: () => this.handleToggleMimic(),
+      onDetectiveScan: () => this.handleWoDetectiveScan(),
+      onTogglePocket: () => this.handleTogglePocketLoot(),
+      onQuickChat: (idx) => this.handleQuickChat(idx),
     });
     this.input.setCameraModeLabel(this.cameraController.getMode());
 
@@ -526,8 +590,27 @@ export class KondanganGameScene {
       {
         onToast: (msg, tone) => this.showToast(msg, tone),
         onCameraShake: (intensity, dur) => this.cameraController.triggerShake(intensity, dur),
+        onCatchImpact: (duration) => {
+          this.mpHitStopTimer = Math.max(this.mpHitStopTimer, duration);
+          this.cameraController.triggerPunchZoom(-10, duration + 0.06);
+        },
+        onLocalKnockback: (dirX, dirZ, dist) => {
+          const pushed = this.collision.resolveCircle(
+            this.playerPos.x + dirX * dist,
+            this.playerPos.z + dirZ * dist,
+            0.38,
+            this.colScratch,
+          );
+          this.playerPos.x = pushed.x;
+          this.playerPos.z = pushed.z;
+          this.playerVelX = dirX * 4.5;
+          this.playerVelZ = dirZ * 4.5;
+        },
         onBlackoutStateChange: (active) => this.applyBlackoutAtmosphere(active),
-        onRemixStateChange: (active) => this.sound.setRemixMode(active),
+        onRemixStateChange: (active) => {
+          this.sound.setRemixMode(active);
+          if (!active) this.resetDiscoLighting();
+        },
         onMatchEnded: (packet, isOfflinePractice) =>
           this.handleMpMatchEnded(packet, isOfflinePractice),
         onLocalTeleport: (x, z, rotY) => {
@@ -552,6 +635,9 @@ export class KondanganGameScene {
       onRemotePlayerPacket: (player) => this.mpController.handleRemotePlayerPacket(player),
       onNpcSnapshot: (snap) => this.mpController.handleHostNpcSnapshot(snap),
       onObjectiveAction: (pkt) => this.mpController.handleIncomingObjective(pkt),
+      onChaosEvent: (pkt) => this.mpController.handleIncomingChaosEvent(pkt),
+      onQuickChat: (pkt) => this.mpController.handleIncomingQuickChat(pkt),
+      onDetectiveScan: (pkt) => this.mpController.handleIncomingDetectiveScan(pkt),
       onWhistleAction: (pkt) => this.mpController.handleIncomingWhistle(pkt),
       onRescueAction: (pkt) => this.mpController.handleIncomingRescue(pkt),
       onEscapeAction: (pkt) => this.mpController.handleIncomingEscape(pkt),
@@ -1108,8 +1194,10 @@ export class KondanganGameScene {
       }
       if (this.organRemixTimer > 0) {
         this.organRemixTimer = Math.max(0, this.organRemixTimer - worldDt);
+        this.updateDiscoLighting(this.elapsed);
         if (this.organRemixTimer === 0) {
           this.sound.setRemixMode(false);
+          this.resetDiscoLighting();
         }
       }
       if (this.clueBannerTimer > 0) {
@@ -1687,6 +1775,7 @@ export class KondanganGameScene {
             );
             pos.x = res.x;
             pos.z = res.z;
+            clampOutsidePelaminan(pos);
 
             // Rotation Deadzone: ONLY rotate when actual horizontal speed > 0.2m/s!
             npc.rig.root.rotation.y = rotateNpcWithDeadzone(
@@ -2291,6 +2380,8 @@ export class KondanganGameScene {
 
     if (p.config.id === 'pickup_plate_sate') {
       this.sound.playEatCrunch();
+      this.sound.playTaskCompleteChime();
+      this.vfx.spawnConfettiBurst(this.playerPos, 20);
       const advancedToAct3 = this.missions.collectSatePlate();
       this.equipHandheldProp('food_plate');
       this.emotes.spawnBubble(tr.bubbleSate, 'good', this.playerRig.root, 2.4);
@@ -2299,6 +2390,8 @@ export class KondanganGameScene {
       if (advancedToAct3) this.onAct3Started();
     } else if (p.config.id === 'pickup_plate_rendang') {
       this.sound.playEatCrunch();
+      this.sound.playTaskCompleteChime();
+      this.vfx.spawnConfettiBurst(this.playerPos, 20);
       const advancedToAct3 = this.missions.collectRendangPlate();
       this.equipHandheldProp('food_plate');
       this.emotes.spawnBubble(tr.bubbleRendang, 'good', this.playerRig.root, 2.4);
@@ -2318,7 +2411,8 @@ export class KondanganGameScene {
       this.vfx.spawnComicPopup('🍧 -50% WO', 'good', this.playerPos);
       this.showToast(tr.toastSirup, 'good');
     } else if (p.config.itemType === 'kresek_loot') {
-      this.sound.playPickup();
+      this.sound.playTaskCompleteChime();
+      this.vfx.spawnConfettiBurst(this.playerPos, 24);
       const advancedToAct3 = this.missions.collectKresekLoot();
       this.equipHandheldProp('kresek_loot');
       this.emotes.spawnBubble(tr.bubbleKresek, 'good', this.playerRig.root, 2.6);
@@ -2328,8 +2422,9 @@ export class KondanganGameScene {
         this.onAct3Started();
       }
     } else if (p.config.itemType === 'zuppa_soup') {
-      this.sound.playPickup();
+      this.sound.playTaskCompleteChime();
       this.sound.playLockdownAlarm();
+      this.vfx.spawnConfettiBurst(this.playerPos, 28);
       const enteringAct4 = this.missions.collectZuppaVip();
       this.equipHandheldProp('zuppa_soup');
       this.cameraController.triggerShake(0.24, 0.35);
@@ -2508,27 +2603,70 @@ export class KondanganGameScene {
   private applyBlackoutAtmosphere(active: boolean): void {
     this.builtMap.setBlackout(active);
     if (active) {
-      this.hemiLight.intensity = 0.32;
-      this.hemiLight.color.setHex(0x6c88c4);
-      this.sunLight.intensity = 0.35;
-      this.hallGlow.intensity = 0.15;
-      this.stageGlow.intensity = 0.2;
-      this.scene.background = new THREE.Color(0x1b2136);
+      // Dramatic dark blue-black emergency glow ("MATI LAMPU TOTAL")
+      this.hemiLight.intensity = 0.08;
+      this.hemiLight.color.setHex(0x1b2e5c);
+      this.sunLight.intensity = 0.05;
+      this.hallGlow.intensity = 0.04;
+      this.carpetBounceLight.intensity = 0;
+      this.stageGlow.intensity = 0.05;
+      this.kitchenFluoroLight.intensity = 0.06;
+      this.vipLuxuryLight.intensity = 0.04;
+      this.vipZuppaSpot.intensity = 0.12;
+      this.scene.background = new THREE.Color(0x060a16);
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.setHex(0x1b2136);
-        this.scene.fog.density = 0.022;
+        this.scene.fog.color.setHex(0x060a16);
+        this.scene.fog.density = 0.036;
       }
     } else {
-      this.hemiLight.intensity = 1.32;
-      this.hemiLight.color.setHex(0xffe7bd);
-      this.sunLight.intensity = 2.05;
-      this.hallGlow.intensity = 3.4;
-      this.stageGlow.intensity = 3.2;
-      this.scene.background = new THREE.Color(0xf6cfa0);
+      this.woFlashlight.visible = false;
+      this.hemiLight.intensity = 0.78;
+      this.hemiLight.color.setHex(0xffdfb0);
+      this.sunLight.intensity = 1.55;
+      this.hallGlow.color.setHex(0xffb347);
+      this.hallGlow.intensity = 5.6;
+      this.carpetBounceLight.intensity = 1.85;
+      this.stageGlow.color.setHex(0xffc864);
+      this.stageGlow.intensity = 5.2;
+      this.kitchenFluoroLight.intensity = 5.4;
+      this.vipLuxuryLight.intensity = 4.5;
+      this.vipZuppaSpot.intensity = 6.8;
+      this.scene.background = new THREE.Color(0xebd2ad);
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.setHex(0xf4cfa0);
-        this.scene.fog.density = 0.0135;
+        this.scene.fog.color.setHex(0xe9cfa8);
+        this.scene.fog.density = 0.0145;
       }
+    }
+  }
+
+  private updateDiscoLighting(elapsed: number): void {
+    const palette = [0xff2fd6, 0x00f0ff, 0xffd426]; // Magenta, Cyan, Gold!
+    const beatStep = Math.floor(elapsed * 4.2);
+    const pulse = 0.65 + 0.35 * Math.sin(elapsed * 14.0);
+    for (let i = 0; i < this.discoLights.length; i++) {
+      const dl = this.discoLights[i];
+      dl.visible = true;
+      dl.color.setHex(palette[(beatStep + i) % palette.length]);
+      dl.intensity = 7.5 * pulse;
+    }
+    if (this.blackoutTimer <= 0 && !this.mpController.isBlackoutActive()) {
+      this.hallGlow.color.setHex(palette[beatStep % palette.length]);
+      this.hallGlow.intensity = 4.8 * pulse;
+      this.stageGlow.color.setHex(palette[(beatStep + 1) % palette.length]);
+      this.stageGlow.intensity = 4.4 * pulse;
+    }
+  }
+
+  private resetDiscoLighting(): void {
+    for (let i = 0; i < this.discoLights.length; i++) {
+      this.discoLights[i].visible = false;
+      this.discoLights[i].intensity = 0;
+    }
+    if (this.blackoutTimer <= 0 && !this.mpController.isBlackoutActive()) {
+      this.hallGlow.color.setHex(0xffb347);
+      this.hallGlow.intensity = 5.6;
+      this.stageGlow.color.setHex(0xffc864);
+      this.stageGlow.intensity = 5.2;
     }
   }
 
@@ -2845,6 +2983,10 @@ export class KondanganGameScene {
     hud.appendChild(mpHud);
     this.mpHudEl = mpHud;
 
+    // Compact Top-Left Mabar Action Stack (Mimic / Pocket / WO Detective / Quick-Chat Icon)
+    const mpLeftStack = document.createElement('div');
+    mpLeftStack.className = 'mp-left-action-stack';
+
     const mpMimicBtn = document.createElement('button');
     mpMimicBtn.type = 'button';
     mpMimicBtn.className = 'tactile-btn mp-mimic-toggle-btn';
@@ -2855,8 +2997,67 @@ export class KondanganGameScene {
       e.preventDefault();
       this.handleToggleMimic();
     });
-    hud.appendChild(mpMimicBtn);
     this.mpMimicBtnEl = mpMimicBtn;
+
+    const mpPocketBtn = document.createElement('button');
+    mpPocketBtn.type = 'button';
+    mpPocketBtn.className = 'tactile-btn mp-pocket-toggle-btn';
+    mpPocketBtn.style.display = 'none';
+    mpPocketBtn.innerHTML = `🎒 Sembunyikan [F]`;
+    mpPocketBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.handleTogglePocketLoot();
+    });
+    this.mpPocketBtnEl = mpPocketBtn;
+
+    const mpDetectiveBtn = document.createElement('button');
+    mpDetectiveBtn.type = 'button';
+    mpDetectiveBtn.className = 'tactile-btn gold mp-detective-btn';
+    mpDetectiveBtn.style.display = 'none';
+    mpDetectiveBtn.innerHTML = `🔍 Tanya Saksi [Q]`;
+    mpDetectiveBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.handleWoDetectiveScan();
+    });
+    this.mpDetectiveBtnEl = mpDetectiveBtn;
+
+    // Compact Quick-Chat icon + toggleable 4-line popover (Keys 5-8 also work directly!)
+    const mpQuickChatShell = document.createElement('div');
+    mpQuickChatShell.className = 'mp-quickchat-shell';
+    mpQuickChatShell.style.display = 'none';
+    mpQuickChatShell.innerHTML = `
+      <button type="button" class="tactile-btn mp-quickchat-trigger" title="Quick Chat (Keys 5-8)">💬</button>
+      <div class="mp-quickchat-popover">
+        ${MP_QUICK_CHAT_LINES.map(
+          (line, idx) =>
+            `<button type="button" class="tactile-btn mp-qc-item" data-qc="${idx}"><span class="mp-qc-key">${idx + 5}</span> ${line}</button>`,
+        ).join('')}
+      </div>
+    `;
+    const qcTrigger = mpQuickChatShell.querySelector('.mp-quickchat-trigger') as HTMLButtonElement;
+    qcTrigger.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.sound.playUiClick();
+      this.mpQuickChatMenuOpen = !this.mpQuickChatMenuOpen;
+      mpQuickChatShell.classList.toggle('open', this.mpQuickChatMenuOpen);
+    });
+    mpQuickChatShell.querySelectorAll('.mp-qc-item').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const idx = Number((btn as HTMLElement).dataset.qc ?? 0);
+        this.handleQuickChat(idx);
+        this.mpQuickChatMenuOpen = false;
+        mpQuickChatShell.classList.remove('open');
+      });
+    });
+    this.mpQuickChatShellEl = mpQuickChatShell;
+
+    mpLeftStack.append(mpMimicBtn, mpPocketBtn, mpDetectiveBtn, mpQuickChatShell);
+    hud.appendChild(mpLeftStack);
 
     const mpBanner = document.createElement('div');
     mpBanner.className = 'mp-status-banner';
@@ -3071,12 +3272,15 @@ export class KondanganGameScene {
     this.eventDirector.reset();
     this.vfx.resetAllSparkles();
     this.applyBlackoutAtmosphere(false);
+    this.resetDiscoLighting();
+    this.woFlashlight.visible = false;
     this.sound.setRemixMode(false);
     this.activeHidingSpot = null;
     this.hideCaught = false;
     this.holdTargetPickup = null;
     this.holdProgress = 0;
     this.mpRescueProgress = 0;
+    this.mpHitStopTimer = 0;
     this.mpLocalEmoteAnim = null;
     this.mpLocalEmoteTimer = 0;
     this.mpLastHudRenderKey = '';
@@ -3142,9 +3346,12 @@ export class KondanganGameScene {
   private exitMultiplayerMode(disconnectChannel: boolean): void {
     if (this.mpModeActive) {
       this.mpModeActive = false;
+      this.mpHitStopTimer = 0;
       this.mpController.stopAndCleanup();
       this.syncHoldRingUi(false, 0, '');
       this.applyBlackoutAtmosphere(false);
+      this.resetDiscoLighting();
+      this.woFlashlight.visible = false;
       this.sound.setRemixMode(false);
 
       // Restore Solo rigs & Solo HUD containers
@@ -3159,6 +3366,13 @@ export class KondanganGameScene {
       if (this.buffChipsEl) this.buffChipsEl.style.display = '';
       if (this.mpHudEl) this.mpHudEl.style.display = 'none';
       if (this.mpMimicBtnEl) this.mpMimicBtnEl.style.display = 'none';
+      if (this.mpPocketBtnEl) this.mpPocketBtnEl.style.display = 'none';
+      if (this.mpDetectiveBtnEl) this.mpDetectiveBtnEl.style.display = 'none';
+      if (this.mpQuickChatShellEl) {
+        this.mpQuickChatShellEl.style.display = 'none';
+        this.mpQuickChatShellEl.classList.remove('open');
+        this.mpQuickChatMenuOpen = false;
+      }
       if (this.mpStatusBannerEl) this.mpStatusBannerEl.style.display = 'none';
       if (this.mpDangerVignetteEl) this.mpDangerVignetteEl.style.opacity = '0';
     }
@@ -3197,6 +3411,21 @@ export class KondanganGameScene {
     this.mpController.toggleMimicMode();
   }
 
+  private handleWoDetectiveScan(): void {
+    if (!this.mpModeActive) return;
+    this.mpController.triggerWoDetectiveScan(this.playerPos);
+  }
+
+  private handleTogglePocketLoot(): void {
+    if (!this.mpModeActive) return;
+    this.mpController.togglePocketLoot();
+  }
+
+  private handleQuickChat(msgIdx: number): void {
+    if (!this.mpModeActive) return;
+    this.mpController.triggerQuickChat(msgIdx);
+  }
+
   private handleMultiplayerInteractTap(): void {
     if (!this.mpModeActive || !this.mpController.isActive()) return;
 
@@ -3211,6 +3440,12 @@ export class KondanganGameScene {
       return;
     }
 
+    // 0. If currently seated in a wedding chair, stand up cleanly!
+    if (this.mpController.isLocalSeated()) {
+      this.mpController.standUpFromChair(true);
+      return;
+    }
+
     // 1. Escape via Gapura Janur when all 4 heist tasks are done!
     const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
     const atGate =
@@ -3222,11 +3457,11 @@ export class KondanganGameScene {
 
     // 2. Sabotage Panel Listrik (Fuse Box) or Organ Tunggal Stage!
     if (this.nearestInteractable?.kind === 'fuse_box') {
-      this.mpController.reportObjectiveCompleted('sabotage', 'fuse');
+      this.mpController.reportObjectiveCompleted('sabotage', 'fuse', this.playerPos, this.playerRotY);
       return;
     }
     if (this.nearOrganStage) {
-      this.mpController.reportObjectiveCompleted('sabotage', 'organ');
+      this.mpController.reportObjectiveCompleted('sabotage', 'organ', this.playerPos, this.playerRotY);
       return;
     }
 
@@ -3249,7 +3484,11 @@ export class KondanganGameScene {
       } else if (t === 'food_plate' || t === 'sirup_glass') {
         this.showToast('🍽️ Tahan [E] / Interact (1.2d) untuk cicipi Prasmanan!');
       }
+      return;
     }
+
+    // 5. Sit in any empty wedding chair to blend in 100% with seated NPCs!
+    this.mpController.tryToggleSitChair(this.playerPos);
   }
 
   private handleMultiplayerEmote(emoteId: TacticalEmoteId): void {
@@ -3282,7 +3521,13 @@ export class KondanganGameScene {
   }
 
   private updateMultiplayerFrame(dt: number): void {
-    this.mpSync.step(dt);
+    // 0.4s dramatic impact hit-stop slow-mo when Staff WO catches a Penyusup ("TERCYDUK!!")
+    let simDt = dt;
+    if (this.mpHitStopTimer > 0) {
+      this.mpHitStopTimer = Math.max(0, this.mpHitStopTimer - dt);
+      simDt = dt * 0.16;
+    }
+    this.mpSync.step(simDt);
     this.emotes.update(dt);
     this.weddingCouple.update(this.elapsed);
 
@@ -3293,12 +3538,21 @@ export class KondanganGameScene {
       }
     }
 
-    if (this.mpController.isBlackoutActive()) {
-      const flicker = Math.sin(this.elapsed * 26.0) > 0.72 ? 0.55 : 0.16;
+    const blackoutActive = this.mpController.isBlackoutActive();
+    const discoActive = this.mpController.isRemixActive();
+    if (blackoutActive) {
+      const flicker = Math.sin(this.elapsed * 26.0) > 0.8 ? 0.14 : 0.04;
       this.hallGlow.intensity = flicker;
     }
+    if (discoActive) {
+      this.updateDiscoLighting(this.elapsed);
+    }
 
-    // Look input (always works so jailed players can watch around the cage)
+    // Crisp 3D SpotLight Flashlight attached to Staff WO's front view during CHAOS_BLACKOUT!
+    this.woFlashlight.visible =
+      blackoutActive && this.mpController.getLocalRole() === 'wo';
+
+    // Look input (always works so jailed or seated players can watch around!)
     const look = this.input.consumeLookDelta();
     this.lastLookDeltaYaw = look.deltaYaw;
     this.lastLookDeltaPitch = look.deltaPitch;
@@ -3310,9 +3564,17 @@ export class KondanganGameScene {
     const isCaught = this.mpController.isLocalCaught();
     const isStunned = this.mpController.isLocalStunned();
     const isMimic = this.mpController.isLocalMimicMode();
+    const isPocketed = this.mpController.isLocalLootPocketed();
     const move = this.input.getMovement();
     const mag = Math.hypot(move.moveX, move.moveZ);
-    const canMove = !isCaught && !isStunned;
+
+    // Moving WASD / joystick while seated smoothly stands up into the open aisle!
+    if (this.mpController.isLocalSeated() && mag > 0.18 && !isCaught && !isStunned) {
+      this.mpController.standUpFromChair(false);
+    }
+
+    const isSeated = this.mpController.isLocalSeated();
+    const canMove = !isCaught && !isStunned && !isSeated;
     const isMoving = canMove && mag > 0.08;
 
     const camYaw = this.cameraController.getYaw();
@@ -3327,6 +3589,9 @@ export class KondanganGameScene {
     if (isMimic) {
       // Exact NPC speed so Staff WO cannot tell Penyusup apart from the 15 AI NPCs!
       maxSpeed = MP_NPC_MIMIC_SPEED;
+    } else if (isPocketed) {
+      // Hiding loot in pocket slows walk & caps sprint (risk/reward trade-off!)
+      maxSpeed = move.sprint ? 3.55 : 3.1;
     }
 
     const targetVx = isMoving ? worldDirX * maxSpeed : 0;
@@ -3341,6 +3606,9 @@ export class KondanganGameScene {
       const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
       this.playerPos.x = resolved.x;
       this.playerPos.z = resolved.z;
+    } else if (isSeated) {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
     } else if (isCaught) {
       // During 2-second catch grace, stay in place panicking; once grace finishes, stay inside Pos Satpam cage!
       if (!this.mpController.isLocalInCatchGrace()) {
@@ -3351,7 +3619,10 @@ export class KondanganGameScene {
       this.playerVelZ = 0;
     }
 
-    if (this.cameraController.getMode() === 'fps') {
+    if (isSeated) {
+      // Face Pelaminan cleanly while seated on a wedding chair!
+      this.playerRotY = Math.PI;
+    } else if (this.cameraController.getMode() === 'fps') {
       this.playerRotY = camYaw;
     } else if (isMoving) {
       const targetRot = Math.atan2(worldDirX, worldDirZ);
@@ -3370,6 +3641,8 @@ export class KondanganGameScene {
     let animState: AnimationState = 'idle';
     if (isCaught || isStunned) {
       animState = 'panic';
+    } else if (isSeated) {
+      animState = 'sit';
     } else if (this.mpLocalEmoteAnim) {
       animState = this.mpLocalEmoteAnim;
     } else if (isMoving) {
@@ -3377,7 +3650,7 @@ export class KondanganGameScene {
         // Mimic mode ALWAYS uses clean NPC 'walk' posture!
         animState = 'walk';
       } else {
-        animState = move.sprint ? 'panic' : 'walk';
+        animState = move.sprint && !isPocketed ? 'panic' : 'walk';
       }
     }
 
@@ -3395,14 +3668,14 @@ export class KondanganGameScene {
     }
 
     // Step host/client MP controller (15 AI NPCs, 60 FPS interpolation, 10 Hz / 8 Hz sync)
-    this.mpController.update(dt, this.elapsed, this.playerPos, this.playerRotY, animState, emoteType);
+    this.mpController.update(simDt, this.elapsed, this.playerPos, this.playerRotY, animState, emoteType);
 
     // Sound, Map, VFX + WO Danger Proximity Heartbeat & Red Edge Pulse!
     const isSprinting = isMoving && move.sprint && !isMimic;
     const woDanger = this.mpController.getWoDangerIntensity();
     const dangerHeartbeatLevel = woDanger > 0.05 ? 72 + woDanger * 28 : 0;
-    this.sound.updateContinuous(dt, isMoving, isSprinting, false, dangerHeartbeatLevel);
-    this.builtMap.update(dt, this.elapsed);
+    this.sound.updateContinuous(simDt, isMoving, isSprinting, false, dangerHeartbeatLevel);
+    this.builtMap.update(simDt, this.elapsed);
     this.vfx.update(dt, this.elapsed, this.playerPos, 0, null, this.cameraController.getMode() === 'fps');
 
     if (this.mpDangerVignetteEl) {
@@ -3416,12 +3689,17 @@ export class KondanganGameScene {
       }
     }
 
-    // Camera + Viewmodel
+    // Camera + Viewmodel (lower eye height slightly when seated on a wedding chair!)
     const isFps = this.cameraController.getMode() === 'fps';
+    this.seatedCamTargetScratch.set(
+      this.playerPos.x,
+      isSeated ? -0.24 : 0,
+      this.playerPos.z,
+    );
     this.cameraController.update({
       dt,
       elapsed: this.elapsed,
-      targetPos: this.playerPos,
+      targetPos: this.seatedCamTargetScratch,
       velocityX: this.playerVelX,
       velocityZ: this.playerVelZ,
       suspicion: isStunned ? 80 : 0,
@@ -3599,17 +3877,17 @@ export class KondanganGameScene {
 
         if (t === 'food_plate' || t === 'sirup_glass') {
           this.mpController.equipLocalHeldItem(t);
-          this.mpController.reportObjectiveCompleted('buffet');
+          this.mpController.reportObjectiveCompleted('buffet', undefined, this.playerPos, this.playerRotY);
         } else if (t === 'kresek_loot') {
           bestPickup.collected = true;
           bestPickup.mesh.visible = false;
           this.mpController.equipLocalHeldItem('kresek_loot');
-          this.mpController.reportObjectiveCompleted('tupperware');
+          this.mpController.reportObjectiveCompleted('tupperware', undefined, this.playerPos, this.playerRotY);
         } else if (t === 'zuppa_soup') {
           bestPickup.collected = true;
           bestPickup.mesh.visible = false;
           this.mpController.equipLocalHeldItem('zuppa_soup');
-          this.mpController.reportObjectiveCompleted('zuppa');
+          this.mpController.reportObjectiveCompleted('zuppa', undefined, this.playerPos, this.playerRotY);
         }
       }
     } else if (this.holdProgress > 0) {
@@ -3620,8 +3898,15 @@ export class KondanganGameScene {
       }
     }
 
+    const nearChair =
+      !this.mpController.isLocalSeated()
+        ? this.mpController.findNearestEmptyChair(this.playerPos.x, this.playerPos.z)
+        : null;
+
     // Set Primary Interact Button label
-    if (nearEscape) {
+    if (this.mpController.isLocalSeated()) {
+      this.input.setInteractContext('🪑 Berdiri [E]', false);
+    } else if (nearEscape) {
       this.input.setInteractContext('🚪 Kabur Janur!', false);
     } else if (canRescue) {
       this.input.setInteractContext('🔓 Tahan Bobol!', true);
@@ -3635,9 +3920,17 @@ export class KondanganGameScene {
             : '🍽️ Tahan Cicipi!';
       this.input.setInteractContext(lbl, true);
     } else if (bestInter?.kind === 'fuse_box') {
-      this.input.setInteractContext('⚡ Matikan Listrik!', false);
+      this.input.setInteractContext(
+        this.mpController.canSabotageFuse() ? '⚡ Mati Lampu!' : '⚡ Cooldown...',
+        false,
+      );
     } else if (this.nearOrganStage) {
-      this.input.setInteractContext('🔊 Koplo Remix!', false);
+      this.input.setInteractContext(
+        this.mpController.canSabotageOrgan() ? '🪩 Disco Fever!' : '🔊 Cooldown...',
+        false,
+      );
+    } else if (nearChair) {
+      this.input.setInteractContext('🪑 Duduk [E]', false);
     } else {
       this.input.setInteractContext(null, false);
     }
@@ -3652,7 +3945,8 @@ export class KondanganGameScene {
       (snap.objectives.sabotage ? 4 : 0) +
       (snap.objectives.zuppa ? 8 : 0);
 
-    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isCaught}|${snap.isCatchGrace}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
+    const detCd = Math.ceil(snap.detectiveCooldown);
+    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isSeated}|${snap.carriedLoot}|${snap.isLootPocketed}|${detCd}|${snap.isCaught}|${snap.isCatchGrace}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
     if (renderKey === this.mpLastHudRenderKey) return;
     this.mpLastHudRenderKey = renderKey;
 
@@ -3719,15 +4013,41 @@ export class KondanganGameScene {
       }
     }
 
+    if (this.mpPocketBtnEl) {
+      const showPocket =
+        snap.role === 'penyusup' && !snap.isCaught && snap.carriedLoot !== 'none';
+      this.mpPocketBtnEl.style.display = showPocket ? 'inline-flex' : 'none';
+      if (showPocket) {
+        this.mpPocketBtnEl.classList.toggle('mint', snap.isLootPocketed);
+        this.mpPocketBtnEl.innerHTML = snap.isLootPocketed
+          ? '📦 Keluarkan Barang [F]'
+          : '🎒 Sembunyikan [F]';
+      }
+    }
+
+    if (this.mpDetectiveBtnEl) {
+      const showDet = snap.role === 'wo';
+      this.mpDetectiveBtnEl.style.display = showDet ? 'inline-flex' : 'none';
+      if (showDet) {
+        const onCd = snap.detectiveCooldown > 0.05;
+        this.mpDetectiveBtnEl.disabled = onCd;
+        this.mpDetectiveBtnEl.classList.toggle('on-cd', onCd);
+        this.mpDetectiveBtnEl.innerHTML = onCd
+          ? `🔍 Tanya Saksi (${Math.ceil(snap.detectiveCooldown)}d)`
+          : '🔍 Tanya Saksi [Q]';
+      }
+    }
+
+    if (this.mpQuickChatShellEl) {
+      this.mpQuickChatShellEl.style.display = 'inline-flex';
+    }
+
     if (this.mpStatusBannerEl) {
+      // NEVER show a duplicate red stun banner (wrong-whistle already shows ONE crisp toast message!)
       if (snap.isCatchGrace) {
         this.mpStatusBannerEl.style.display = 'block';
         this.mpStatusBannerEl.className = 'mp-status-banner tone-caught-grace';
         this.mpStatusBannerEl.textContent = '🚨 TERTANGKAP WO! Digelandang ke Pos Satpam...';
-      } else if (snap.isStunned) {
-        this.mpStatusBannerEl.style.display = 'block';
-        this.mpStatusBannerEl.className = 'mp-status-banner tone-stun';
-        this.mpStatusBannerEl.textContent = `😵 MAAF SALAH ORANG! Stun ${Math.ceil(snap.stunRemaining)} detik... (Sisa Peluit: ${snap.whistleCharges}/3)`;
       } else if (snap.isCaught) {
         this.mpStatusBannerEl.style.display = 'block';
         this.mpStatusBannerEl.className = 'mp-status-banner tone-jailed';

@@ -17,6 +17,9 @@ export interface InputCallbacks {
   onEmote: (emoteId: TacticalEmoteId) => void;
   onToggleCamera: () => void;
   onToggleMimic?: () => void;
+  onDetectiveScan?: () => void;
+  onTogglePocket?: () => void;
+  onQuickChat?: (msgIdx: number) => void;
 }
 
 const EMOTE_WHEEL_ITEMS: Array<{
@@ -597,6 +600,12 @@ export class InputManager {
     } else if (e.code === 'KeyC') {
       e.preventDefault();
       this.callbacks.onToggleMimic?.();
+    } else if (e.code === 'KeyQ') {
+      e.preventDefault();
+      this.callbacks.onDetectiveScan?.();
+    } else if (e.code === 'KeyF') {
+      e.preventDefault();
+      this.callbacks.onTogglePocket?.();
     } else if (e.code === 'Digit1') {
       this.callbacks.onEmote('nod');
     } else if (e.code === 'Digit2') {
@@ -605,6 +614,14 @@ export class InputManager {
       this.callbacks.onEmote('pose');
     } else if (e.code === 'Digit4') {
       this.callbacks.onEmote('fan');
+    } else if (e.code === 'Digit5') {
+      this.callbacks.onQuickChat?.(0);
+    } else if (e.code === 'Digit6') {
+      this.callbacks.onQuickChat?.(1);
+    } else if (e.code === 'Digit7') {
+      this.callbacks.onQuickChat?.(2);
+    } else if (e.code === 'Digit8') {
+      this.callbacks.onQuickChat?.(3);
     }
   };
 

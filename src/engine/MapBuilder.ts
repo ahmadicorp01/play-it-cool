@@ -44,6 +44,119 @@ export interface BuiltMap {
 }
 
 let cachedSignAtlasTexture: THREE.CanvasTexture | null = null;
+let cachedPapanBungaTexture: THREE.CanvasTexture | null = null;
+let cachedContactBlobTexture: THREE.CanvasTexture | null = null;
+let cachedFuseSignTexture: THREE.CanvasTexture | null = null;
+
+function getContactBlobTexture(): THREE.CanvasTexture {
+  if (cachedContactBlobTexture) return cachedContactBlobTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+    grad.addColorStop(0, 'rgba(32, 16, 6, 0.56)');
+    grad.addColorStop(0.55, 'rgba(32, 16, 6, 0.24)');
+    grad.addColorStop(1, 'rgba(32, 16, 6, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedContactBlobTexture = tex;
+  return tex;
+}
+
+function getPapanBungaTexture(): THREE.CanvasTexture {
+  if (cachedPapanBungaTexture) return cachedPapanBungaTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 320;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Festive Indonesian Papan Bunga floral board (royal maroon & gold satin background)
+    ctx.fillStyle = '#5c1422';
+    ctx.fillRect(0, 0, 512, 320);
+
+    // Ornate double golden border
+    ctx.strokeStyle = '#f2c14e';
+    ctx.lineWidth = 14;
+    ctx.strokeRect(12, 12, 488, 296);
+    ctx.strokeStyle = '#ffe596';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(26, 26, 460, 268);
+
+    // Colorful corner flower clusters painted right onto the board!
+    const corners: Array<[number, number]> = [
+      [42, 42],
+      [470, 42],
+      [42, 278],
+      [470, 278],
+      [256, 36],
+      [256, 284],
+    ];
+    const bloomColors = ['#ff7a8a', '#ffd452', '#fff4d6', '#ff9f68', '#79d98c'];
+    corners.forEach(([cx, cy], idx) => {
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI * 2) / 6;
+        ctx.fillStyle = bloomColors[(idx + k) % bloomColors.length];
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * 14, cy + Math.sin(a) * 14, 11, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ffe985';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffe694';
+    ctx.font = '800 22px "Fredoka", "Segoe UI", sans-serif';
+    ctx.fillText('💐 TURUT BERBAHAGIA 💐', 256, 86);
+
+    ctx.fillStyle = '#fffdf6';
+    ctx.font = '900 32px "Fredoka", "Segoe UI", sans-serif';
+    ctx.fillText('SELAMAT MENEMPUH', 256, 146);
+    ctx.fillText('HIDUP BARU', 256, 190);
+
+    ctx.fillStyle = '#ffd15c';
+    ctx.font = '800 20px "Nunito", "Segoe UI", sans-serif';
+    ctx.fillText('— RINA & SULTAN KEVIN —', 256, 244);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  cachedPapanBungaTexture = tex;
+  return tex;
+}
+
+function getFuseSignTexture(): THREE.CanvasTexture {
+  if (cachedFuseSignTexture) return cachedFuseSignTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#ffd02e';
+    ctx.fillRect(0, 0, 256, 128);
+    ctx.strokeStyle = '#1f1916';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(8, 8, 240, 112);
+    ctx.fillStyle = '#1f1916';
+    ctx.font = '900 30px "Fredoka", "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⚡ PANEL', 128, 46);
+    ctx.fillText('LISTRIK', 128, 84);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedFuseSignTexture = tex;
+  return tex;
+}
 
 /**
  * Generates a single 3x2 (768x512) stylized wooden/gold Indonesian wedding
@@ -228,44 +341,137 @@ export class MapBuilder {
     });
     root.add(batchedDecoStatic);
 
-    // 4b. Glowing Golden Spotlight Cone descending onto the VIP Zuppa Soup Emas Pedestal!
+    // 4b. Rich Moody VIP Lounge Additive Golden Spotlight Cone descending onto Zuppa Soup Emas!
+    let vipSpotBeamOuter: THREE.Mesh | null = null;
+    let vipSpotBeamInner: THREE.Mesh | null = null;
     if (config.furniture?.vipPedestal) {
       const vp = config.furniture.vipPedestal;
       const spotGroup = new THREE.Group();
       spotGroup.position.set(vp.x, 0, vp.z);
 
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.45, 2.05, 5.2, 22, 1, true),
+      vipSpotBeamOuter = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42, 2.35, 5.5, 22, 1, true),
         new THREE.MeshBasicMaterial({
-          color: 0xffe478,
+          color: 0xffd864,
           transparent: true,
           opacity: 0.16,
+          blending: THREE.AdditiveBlending,
           side: THREE.DoubleSide,
           depthWrite: false,
         }),
       );
-      beam.position.y = 2.65;
-      spotGroup.add(beam);
+      vipSpotBeamOuter.position.y = 2.75;
+      spotGroup.add(vipSpotBeamOuter);
+
+      vipSpotBeamInner = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 1.25, 5.5, 18, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xfff0a6,
+          transparent: true,
+          opacity: 0.14,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      vipSpotBeamInner.position.y = 2.75;
+      spotGroup.add(vipSpotBeamInner);
 
       const floorGlow = new THREE.Mesh(
-        new THREE.RingGeometry(1.18, 1.82, 28),
+        new THREE.RingGeometry(1.15, 1.95, 28),
         new THREE.MeshBasicMaterial({
           color: 0xffd75e,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.48,
+          blending: THREE.AdditiveBlending,
           side: THREE.DoubleSide,
           depthWrite: false,
         }),
       );
       floorGlow.rotation.x = -Math.PI / 2;
-      floorGlow.position.y = 0.035;
+      floorGlow.position.y = 0.036;
       spotGroup.add(floorGlow);
 
       root.add(spotGroup);
     }
 
-    // 5. Build 1-DC InstancedMesh repeated venue props
+    // 4c. Cool White-Cyan Emissive Fluorescent Ceiling Light Bars in Zone 3 Dapur Katering (1 DC!)
+    const kitchenFluoroMat = new THREE.MeshBasicMaterial({ color: 0xdff8ff });
+    const kitchenBarGeo = new THREE.BoxGeometry(0.22, 0.08, 3.8);
+    const kitchenBarCoords: Array<[number, number, number]> = [
+      [-16.5, 5.65, -2.5],
+      [-21.5, 5.65, -4.5],
+      [-21.5, 5.65, -13.5],
+      [-18.0, 5.65, 5.0],
+    ];
+    const kitchenBarInst = new THREE.InstancedMesh(
+      kitchenBarGeo,
+      kitchenFluoroMat,
+      kitchenBarCoords.length,
+    );
+    kitchenBarCoords.forEach(([kx, ky, kz], idx) => {
+      this.dummy.position.set(kx, ky, kz);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(1);
+      this.dummy.updateMatrix();
+      kitchenBarInst.setMatrixAt(idx, this.dummy.matrix);
+    });
+    kitchenBarInst.instanceMatrix.needsUpdate = true;
+    root.add(kitchenBarInst);
+
+    // 4d. Blinking Status LED on the Red Fuse Box (Panel Listrik) in Zone 3!
+    const fuseLedMat = new THREE.MeshBasicMaterial({ color: 0x4bff7a });
+    const fuseLed = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), fuseLedMat);
+    const fuseCfg = config.interactables?.find((i) => i.kind === 'fuse_box');
+    if (fuseCfg) {
+      fuseLed.position.set(fuseCfg.position.x - 0.16, 1.72, fuseCfg.position.z - 0.18);
+      root.add(fuseLed);
+    }
+
+    // 4e. Rising White Cooking Steam Particles above Kitchen Pots (1-DC InstancedMesh!)
+    const steamSources: Array<[number, number, number]> = [
+      [-24.2, 1.15, -3.2],
+      [-24.2, 1.15, -5.8],
+      [-19.5, 1.15, -2.0],
+    ];
+    const steamCount = steamSources.length * 6;
+    const steamMat = new THREE.MeshBasicMaterial({
+      color: 0xf4fbff,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const steamInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.11, 7, 6),
+      steamMat,
+      steamCount,
+    );
+    steamInst.frustumCulled = false;
+    root.add(steamInst);
+
+    // 4f. Subtle Floating Golden Dust / Festive Sparkles near the Pelaminan (1-DC InstancedMesh!)
+    const dustCount = 24;
+    const dustMat = new THREE.MeshBasicMaterial({
+      color: 0xffe380,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const dustInst = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(0.045, 0),
+      dustMat,
+      dustCount,
+    );
+    dustInst.frustumCulled = false;
+    root.add(dustInst);
+
+    // 4g. Standing Wooden Indonesian "Papan Bunga Ucapan" flanking the Main Entrance inside Aula Utama!
+    this.buildPapanBungaLandmarks(collision, root);
+
+    // 5. Build 1-DC InstancedMesh repeated venue props + 1-DC Ground Contact Shadow Blobs!
     const { lampMat } = this.buildInstancedFurniture(config, collision, root);
+    this.buildGroundContactShadows(config, root);
     const bulbMat = this.buildStringLightBulbs(config, root);
 
     // 6. Spawn normalized tabletop/handheld pickups + 1 InstancedMesh for all pickup halos
@@ -274,18 +480,62 @@ export class MapBuilder {
     // 7. Build 2-DC InstancedMesh pulsing glowing floor markers for interactive zones
     const { zoneMarkers, ringInst, discInst } = this.buildZoneMarkers(config, root);
 
+    let blackoutFlag = false;
     const setBlackout = (active: boolean) => {
+      blackoutFlag = active;
       if (bulbMat) {
-        bulbMat.color.setHex(active ? 0x262938 : 0xffe69c);
+        bulbMat.color.setHex(active ? 0x1a1e2e : 0xffe48a);
       }
       if (lampMat) {
-        lampMat.color.setHex(active ? 0x3b4259 : 0xfff3cb);
-        lampMat.emissive.setHex(active ? 0x101828 : 0xffba49);
-        lampMat.emissiveIntensity = active ? 0.15 : 1.05;
+        lampMat.color.setHex(active ? 0x262d42 : 0xfff3cb);
+        lampMat.emissive.setHex(active ? 0x0b1020 : 0xffba49);
+        lampMat.emissiveIntensity = active ? 0.1 : 1.25;
       }
+      kitchenFluoroMat.color.setHex(active ? 0x1a2630 : 0xdff8ff);
+      if (vipSpotBeamOuter) vipSpotBeamOuter.visible = !active;
+      if (vipSpotBeamInner) vipSpotBeamInner.visible = !active;
     };
 
     const update = (dt: number, elapsed: number) => {
+      // Animate blinking Fuse Box status LED (green steady pulse normally, urgent red blink during blackout!)
+      const ledBlink = Math.sin(elapsed * (blackoutFlag ? 14.0 : 4.2)) > 0;
+      fuseLedMat.color.setHex(
+        blackoutFlag ? (ledBlink ? 0xff2e2e : 0x4a0b0b) : ledBlink ? 0x4bff7a : 0x196b30,
+      );
+
+      // Animate rising kitchen cooking steam puffs (1 DC!)
+      for (let s = 0; s < steamSources.length; s++) {
+        const [sx, sy, sz] = steamSources[s];
+        for (let k = 0; k < 6; k++) {
+          const idx = s * 6 + k;
+          const phase = (elapsed * 0.42 + k / 6 + s * 0.19) % 1.0;
+          const y = sy + phase * 1.45;
+          const driftX = Math.sin(elapsed * 1.6 + idx * 1.3) * 0.16 * phase;
+          const driftZ = Math.cos(elapsed * 1.4 + idx * 1.7) * 0.14 * phase;
+          const scale = (0.55 + phase * 1.35) * (1 - phase * 0.72);
+          this.dummy.position.set(sx + driftX, y, sz + driftZ);
+          this.dummy.rotation.set(0, elapsed + idx, 0);
+          this.dummy.scale.setScalar(Math.max(0.01, scale));
+          this.dummy.updateMatrix();
+          steamInst.setMatrixAt(idx, this.dummy.matrix);
+        }
+      }
+      steamInst.instanceMatrix.needsUpdate = true;
+
+      // Animate subtle floating golden dust / festive sparkles near the Pelaminan (1 DC!)
+      for (let i = 0; i < dustCount; i++) {
+        const seed = i * 2.17;
+        const px = Math.sin(seed * 3.1) * 4.4 + Math.sin(elapsed * 0.55 + seed) * 0.45;
+        const py = 0.6 + ((elapsed * 0.24 + i / dustCount) % 1.0) * 3.2;
+        const pz = -13.8 + Math.cos(seed * 2.3) * 2.2 + Math.cos(elapsed * 0.45 + seed) * 0.3;
+        const tw = 0.45 + 0.55 * Math.sin(elapsed * 4.5 + seed * 2.0);
+        this.dummy.position.set(px, py, pz);
+        this.dummy.rotation.set(elapsed * 1.2 + i, elapsed * 1.7, 0);
+        this.dummy.scale.setScalar(tw);
+        this.dummy.updateMatrix();
+        dustInst.setMatrixAt(i, this.dummy.matrix);
+      }
+      dustInst.instanceMatrix.needsUpdate = true;
       if (ringInst && discInst && zoneMarkers.length > 0) {
         for (let i = 0; i < zoneMarkers.length; i++) {
           const zm = zoneMarkers[i];
@@ -421,7 +671,7 @@ export class MapBuilder {
     floor.receiveShadow = true;
     root.add(floor);
 
-    // 3. Central Crimson Red Carpet Aisle from Gapura Janur to Pelaminan
+    // 3. Central Crimson Red Carpet Aisle from Gapura Janur to Pelaminan + Woven Gold Runner Trim
     const carpetTex = getRedCarpetTexture().clone();
     carpetTex.repeat.set(1, 9);
     carpetTex.needsUpdate = true;
@@ -434,8 +684,27 @@ export class MapBuilder {
     aisle.receiveShadow = true;
     root.add(aisle);
 
-    // 4. Batch Outdoor Parkiran Paving, Parking Lines, VIP Rug, Kitchen Floor & Garden Stepping Stones into 1 DC!
+    // 4. Batch Outdoor Parkiran Paving, Parking Lines, VIP Rug, Kitchen Floor, Carpet Gold Trim & Garden Stepping Stones into 1 DC!
     const matsRaw = new THREE.Group();
+
+    // Decorative woven gold-and-maroon carpet runner trim framing both edges of the Red Carpet!
+    const runnerGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xe3b149,
+      roughness: 0.36,
+      metalness: 0.45,
+    });
+    const runnerBorderMat = new THREE.MeshStandardMaterial({ color: 0x5c111e, roughness: 0.82 });
+    for (const side of [-1, 1]) {
+      const outerEdge = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 27.7), runnerBorderMat);
+      outerEdge.rotation.x = -Math.PI / 2;
+      outerEdge.position.set(side * 1.78, 0.011, -0.9);
+      matsRaw.add(outerEdge);
+
+      const goldPiping = new THREE.Mesh(new THREE.PlaneGeometry(0.075, 27.65), runnerGoldMat);
+      goldPiping.rotation.x = -Math.PI / 2;
+      goldPiping.position.set(side * 1.66, 0.013, -0.9);
+      matsRaw.add(goldPiping);
+    }
 
     // Outdoor Zone 1 paved parking courtyard
     const parkiranSlab = new THREE.Mesh(
@@ -975,9 +1244,107 @@ export class MapBuilder {
       coffeeTable.add(ctBowl);
       parent.add(coffeeTable);
       collision.addCenteredBox('vip_coffee_table', 22.2, 7.25, 0.84, 0.48, 'table');
+
+      // 3d. TWO Round Draped VIP Banquet Tables w/ Cream Tablecloths, Golden Centerpieces & 4 Chairs each!
+      const creamClothMat = new THREE.MeshStandardMaterial({ color: 0xfbf3e4, roughness: 0.68 });
+      const lanternGlowMat = new THREE.MeshStandardMaterial({
+        color: 0xfff0b3,
+        emissive: 0xffb83d,
+        emissiveIntensity: 1.15,
+        roughness: 0.2,
+      });
+
+      const vipBanquetCoords: Array<[number, number]> = [
+        [17.2, -11.4],
+        [16.6, -0.8],
+      ];
+      vipBanquetCoords.forEach(([bx, bz], idx) => {
+        const bg = new THREE.Group();
+        bg.position.set(bx, 0, bz);
+
+        // Draped round cream tablecloth skirt
+        const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.02, 0.78, 18), creamClothMat);
+        skirt.position.y = 0.39;
+        bg.add(skirt);
+
+        const topGoldRim = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.035, 8, 22), goldMat);
+        topGoldRim.rotation.x = Math.PI / 2;
+        topGoldRim.position.y = 0.79;
+        bg.add(topGoldRim);
+
+        // Ornate Golden Floral Centerpiece Vase
+        const vase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.11, 0.34, 12), goldMat);
+        vase.position.y = 0.96;
+        bg.add(vase);
+
+        const bouquet = new THREE.Mesh(new THREE.SphereGeometry(0.26, 10, 8), leafMat);
+        bouquet.scale.set(1.1, 0.75, 1.1);
+        bouquet.position.y = 1.22;
+        bg.add(bouquet);
+
+        for (let fIdx = 0; fIdx < 4; fIdx++) {
+          const fa = (fIdx * Math.PI) / 2;
+          const rose = new THREE.Mesh(
+            new THREE.SphereGeometry(0.085, 7, 6),
+            fIdx % 2 === 0 ? roseMat : roseCreamMat,
+          );
+          rose.position.set(Math.cos(fa) * 0.17, 1.28, Math.sin(fa) * 0.17);
+          bg.add(rose);
+        }
+
+        // 4 Banquet Chairs neatly tucked around each round table
+        for (let c = 0; c < 4; c++) {
+          const ca = (c * Math.PI) / 2 + Math.PI / 4;
+          const cg = new THREE.Group();
+          cg.position.set(Math.cos(ca) * 1.18, 0, Math.sin(ca) * 1.18);
+          cg.rotation.y = Math.atan2(-Math.cos(ca), -Math.sin(ca));
+          const seat = new THREE.Mesh(new RoundedBoxGeometry(0.48, 0.42, 0.46, 2, 0.05), creamClothMat);
+          seat.position.y = 0.21;
+          const back = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.5, 0.1, 2, 0.04), creamClothMat);
+          back.position.set(0, 0.62, -0.19);
+          const sash = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.11, 0.12, 2, 0.02), goldMat);
+          sash.position.set(0, 0.6, -0.19);
+          cg.add(seat, back, sash);
+          bg.add(cg);
+        }
+
+        parent.add(bg);
+        collision.addCenteredBox(`vip_banquet_${idx}`, bx, bz, 1.28, 1.28, 'table');
+      });
+
+      // 3e. Decorative Standing Golden Lanterns framing the VIP Runway toward Zuppa Emas!
+      const vipLanternCoords: Array<[number, number]> = [
+        [18.8, -6.4],
+        [24.4, -6.4],
+        [19.2, -9.8],
+        [24.4, -9.8],
+      ];
+      vipLanternCoords.forEach(([lx, lz], idx) => {
+        const lg = new THREE.Group();
+        lg.position.set(lx, 0, lz);
+
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.12, 10), goldMat);
+        base.position.y = 0.06;
+        lg.add(base);
+
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 1.48, 8), goldMat);
+        pole.position.y = 0.84;
+        lg.add(pole);
+
+        const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.38, 8), lanternGlowMat);
+        glass.position.y = 1.74;
+        lg.add(glass);
+
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.2, 8), goldMat);
+        cap.position.y = 2.02;
+        lg.add(cap);
+
+        parent.add(lg);
+        collision.addCenteredBox(`vip_lantern_${idx}`, lx, lz, 0.32, 0.32, 'decor');
+      });
     }
 
-    // 4. Richer Zone 3 Kitchen Backroom Props: Stainless Steel Wall Shelves, Catering Pots & Warm Pendant Shades!
+    // 4. Richer Zone 3 Kitchen Backroom Props: Stainless Steel Wall Shelves, Catering Pots, Cooking Pans, Spice Racks & Pendant Shades!
     const steelShelfMat = new THREE.MeshStandardMaterial({
       color: 0xcfd6dc,
       roughness: 0.28,
@@ -1010,6 +1377,53 @@ export class MapBuilder {
       pot.position.set(-26.3, 1.75, pz);
       parent.add(pot);
     }
+
+    // Colorful Indonesian Spice Jars & Condiment Bottles lined up on upper back-wall spice shelf!
+    const spiceColors = [0xd94b34, 0xe8b434, 0x4ca652, 0x8c3b20, 0xf2e4c4, 0xc76d2e];
+    for (let i = 0; i < 8; i++) {
+      const jar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.08, 0.22, 8),
+        new THREE.MeshStandardMaterial({
+          color: spiceColors[i % spiceColors.length],
+          roughness: 0.38,
+        }),
+      );
+      jar.position.set(-26.3, 2.2, -6.2 + i * 0.48);
+      parent.add(jar);
+    }
+
+    // Steaming Cooking Pots & Frying Pans resting atop the Stainless Kitchen Prep Counters!
+    const counterPots: Array<[number, number, boolean]> = [
+      [-24.2, -3.2, false],
+      [-24.2, -5.8, true],
+      [-19.5, -2.0, false],
+    ];
+    for (const [cx, cz, isCopper] of counterPots) {
+      const pot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.26, 0.28, 12),
+        isCopper ? potCopperMat : steelShelfMat,
+      );
+      pot.position.set(cx, 0.99, cz);
+      parent.add(pot);
+
+      const soupTop = new THREE.Mesh(
+        new THREE.CircleGeometry(0.25, 10),
+        new THREE.MeshStandardMaterial({ color: isCopper ? 0xb55522 : 0xdca03a, roughness: 0.35 }),
+      );
+      soupTop.rotation.x = -Math.PI / 2;
+      soupTop.position.set(cx, 1.135, cz);
+      parent.add(soupTop);
+    }
+    // Cast-iron frying pan next to the center prep pot
+    const pan = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.19, 0.06, 12),
+      warmShadeMat,
+    );
+    pan.position.set(-19.5, 0.89, -1.1);
+    parent.add(pan);
+    const panHandle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.32), warmShadeMat);
+    panHandle.position.set(-19.5, 0.9, -0.78);
+    parent.add(panHandle);
 
     // Hanging industrial kitchen pendant lamp shades over the stainless counters!
     for (const [lx, lz] of [
@@ -1166,7 +1580,6 @@ export class MapBuilder {
 
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x5c6670, roughness: 0.42, metalness: 0.55 });
     const hazardYellowMat = new THREE.MeshStandardMaterial({ color: 0xffc83b, roughness: 0.45 });
-    const redLeverMat = new THREE.MeshStandardMaterial({ color: 0xd9352e, roughness: 0.4 });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f4226, roughness: 0.62 });
     const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3b149, roughness: 0.28, metalness: 0.7 });
     const maroonMat = new THREE.MeshStandardMaterial({ color: 0x6d1824, roughness: 0.6 });
@@ -1178,20 +1591,30 @@ export class MapBuilder {
       g.rotation.y = item.rotationY;
 
       if (item.kind === 'fuse_box') {
-        // Wall-mounted Industrial Panel Listrik (Fuse Box)
-        const box = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.96, 0.28, 2, 0.03), steelMat);
-        box.position.set(0, 1.42, 0);
+        // Clearly-lit Red Industrial Panel Listrik (Fuse Box) with warning placard!
+        const redCabinetMat = new THREE.MeshStandardMaterial({
+          color: 0xb82622,
+          roughness: 0.36,
+          metalness: 0.32,
+        });
+        const box = new THREE.Mesh(new RoundedBoxGeometry(0.82, 1.02, 0.3, 2, 0.03), redCabinetMat);
+        box.position.set(0, 1.44, 0);
         g.add(box);
 
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.16, 0.04), hazardYellowMat);
-        stripe.position.set(0, 1.72, 0.15);
-        g.add(stripe);
+        const trim = new THREE.Mesh(new RoundedBoxGeometry(0.86, 1.06, 0.14, 2, 0.03), steelMat);
+        trim.position.set(0, 1.44, -0.09);
+        g.add(trim);
 
-        const lever = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 0.14), redLeverMat);
-        lever.position.set(0.18, 1.34, 0.18);
+        const signMat = new THREE.MeshBasicMaterial({ map: getFuseSignTexture() });
+        const placard = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.3), signMat);
+        placard.position.set(0, 1.72, 0.16);
+        g.add(placard);
+
+        const lever = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.36, 0.16), hazardYellowMat);
+        lever.position.set(0.18, 1.3, 0.18);
         g.add(lever);
 
-        const conduit = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.4, 8), steelMat);
+        const conduit = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.4, 8), steelMat);
         conduit.position.set(0, 0.7, -0.06);
         g.add(conduit);
       } else if (item.kind === 'clue_prewed' || item.kind === 'welcome_sign') {
@@ -1629,6 +2052,139 @@ export class MapBuilder {
 
       parent.add(g);
     }
+  }
+
+  /**
+   * Standing wooden Indonesian "Papan Bunga Ucapan" ("SELAMAT MENEMPUH HIDUP BARU")
+   * framing the Aula Utama entrance so incoming spaces feel warm & festive!
+   */
+  private buildPapanBungaLandmarks(collision: CollisionSystem, root: THREE.Group): void {
+    const raw = new THREE.Group();
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4125, roughness: 0.65 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3b149, roughness: 0.32, metalness: 0.62 });
+    const boardMat = new THREE.MeshStandardMaterial({
+      map: getPapanBungaTexture(),
+      roughness: 0.46,
+      metalness: 0.04,
+    });
+
+    const placements: Array<{ id: string; x: number; z: number; rotY: number }> = [
+      { id: 'papan_bunga_west', x: -5.8, z: 8.6, rotY: 2.72 },
+      { id: 'papan_bunga_east', x: 5.8, z: 8.6, rotY: -2.72 },
+    ];
+
+    for (const p of placements) {
+      const g = new THREE.Group();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+
+      // Sturdy wooden tripod legs
+      for (const lx of [-0.72, 0.72]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 2.0, 8), woodMat);
+        leg.position.set(lx, 0.96, 0.02);
+        leg.rotation.z = lx < 0 ? -0.1 : 0.1;
+        g.add(leg);
+      }
+      const backLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.85, 8), woodMat);
+      backLeg.position.set(0, 0.88, -0.52);
+      backLeg.rotation.x = 0.36;
+      g.add(backLeg);
+
+      // Large festive floral greeting frame
+      const frame = new THREE.Mesh(new RoundedBoxGeometry(2.18, 1.38, 0.12, 2, 0.04), goldMat);
+      frame.position.set(0, 1.62, 0.05);
+      frame.rotation.x = -0.12;
+      g.add(frame);
+
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(2.04, 1.24), boardMat);
+      face.position.set(0, 1.62, 0.118);
+      face.rotation.x = -0.12;
+      g.add(face);
+
+      raw.add(g);
+      collision.addCenteredBox(p.id, p.x, p.z, 1.08, 0.56, 'decor');
+    }
+
+    root.add(batchStaticGroup(raw, { castShadow: true, receiveShadow: true }));
+  }
+
+  /**
+   * Single 1-DC InstancedMesh of soft radial ground contact shadow blobs beneath every
+   * chair, table, crate, planter, sofa, and decor piece so nothing floats on the tiles!
+   */
+  private buildGroundContactShadows(config: MapConfig, root: THREE.Group): void {
+    const entries: Array<{ x: number; z: number; sx: number; sz: number }> = [];
+    const f = config.furniture;
+
+    if (f) {
+      for (const c of f.chairs) {
+        entries.push({ x: c.x, z: c.z, sx: 0.92, sz: 0.92 });
+      }
+      for (const cr of f.cateringCrates ?? []) {
+        if ((cr.y ?? 0) < 0.2) {
+          entries.push({ x: cr.x, z: cr.z, sx: 1.32, sz: 1.28 });
+        }
+      }
+      for (const h of f.hedges) {
+        entries.push({ x: h.x, z: h.z, sx: 2.05, sz: 0.96 });
+      }
+      for (const bf of f.blowerFans) {
+        entries.push({ x: bf.x, z: bf.z, sx: 0.95, sz: 0.85 });
+      }
+      for (const tbl of f.extraTables) {
+        entries.push({ x: tbl.x, z: tbl.z, sx: tbl.width * 1.22, sz: tbl.depth * 1.22 });
+      }
+      for (const lk of f.woLockers ?? []) {
+        entries.push({ x: lk.x, z: lk.z, sx: 1.5, sz: 0.95 });
+      }
+      if (f.vipPedestal) {
+        entries.push({ x: f.vipPedestal.x, z: f.vipPedestal.z, sx: 2.65, sz: 2.65 });
+        // New VIP round banquet tables, sofas & coffee table
+        entries.push({ x: 17.2, z: -11.4, sx: 2.8, sz: 2.8 });
+        entries.push({ x: 16.6, z: -0.8, sx: 2.8, sz: 2.8 });
+        entries.push({ x: 22.2, z: 9.0, sx: 3.1, sz: 1.3 });
+        entries.push({ x: 25.5, z: 5.2, sx: 1.3, sz: 2.5 });
+        entries.push({ x: 22.2, z: 7.25, sx: 1.9, sz: 1.15 });
+      }
+    }
+
+    for (const p of config.props) {
+      if (p.type === 'buffet_table') {
+        entries.push({ x: p.position.x, z: p.position.z, sx: 1.55, sz: 2.55 });
+      } else if (p.type === 'reception_gift_box') {
+        entries.push({ x: p.position.x, z: p.position.z, sx: 2.1, sz: 1.25 });
+      }
+    }
+
+    // Papan Bunga entrance frames
+    entries.push({ x: -5.8, z: 8.6, sx: 2.25, sz: 1.15 });
+    entries.push({ x: 5.8, z: 8.6, sx: 2.25, sz: 1.15 });
+
+    if (entries.length === 0) return;
+
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      map: getContactBlobTexture(),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.85,
+    });
+    const inst = new THREE.InstancedMesh(geo, mat, entries.length);
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    inst.renderOrder = 1;
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      this.dummy.position.set(e.x, 0.012, e.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(e.sx, 1, e.sz);
+      this.dummy.updateMatrix();
+      inst.setMatrixAt(i, this.dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
   }
 
   private buildInstancedFurniture(

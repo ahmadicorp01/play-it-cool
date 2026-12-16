@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Vec3 } from '../types/game.types';
+import type { AnimationState, Vec3 } from '../types/game.types';
 import { i18nStore } from '../i18n/translations';
 import {
   CharacterAnimator,
@@ -16,6 +16,367 @@ import {
   type Vec2Point,
 } from '../engine/Pathfinding';
 import type { EmoteSystem } from './EmoteSystem';
+
+/**
+ * Strict Pelaminan Stage Exclusion Zone (covers entire raised dais, front steps & floral urn flanks)
+ * so NO roaming NPC ever climbs onto the Bride & Groom stage!
+ */
+export const PELAMINAN_EXCLUSION_BOUNDS = {
+  minX: -3.45,
+  maxX: 3.45,
+  minZ: -19.6,
+  maxZ: -14.25,
+} as const;
+
+export function clampOutsidePelaminan(pos: { x: number; z: number }): void {
+  const b = PELAMINAN_EXCLUSION_BOUNDS;
+  if (pos.x > b.minX && pos.x < b.maxX && pos.z > b.minZ && pos.z < b.maxZ) {
+    const penLeft = Math.abs(pos.x - b.minX);
+    const penRight = Math.abs(b.maxX - pos.x);
+    const penFront = Math.abs(b.maxZ - pos.z);
+    if (penFront <= penLeft && penFront <= penRight) {
+      pos.z = b.maxZ + 0.08;
+    } else if (penLeft <= penRight) {
+      pos.x = b.minX - 0.08;
+    } else {
+      pos.x = b.maxX + 0.08;
+    }
+  }
+}
+
+export interface WeddingChairSpot {
+  id: number;
+  seatX: number;
+  seatZ: number;
+  approachX: number;
+  approachZ: number;
+  faceRotY: number;
+}
+
+/**
+ * All 30 Aula Utama wedding guest chairs with safe aisle approach points (never inside row colliders).
+ */
+export const WEDDING_CHAIR_SPOTS: readonly WeddingChairSpot[] = (() => {
+  const spots: WeddingChairSpot[] = [];
+  const rowZs = [-9.2, -6.4, -3.6, -0.8, 2.0];
+  const xs = [-6.8, -5.3, -3.8, 3.8, 5.3, 6.8];
+  let id = 0;
+  for (const z of rowZs) {
+    for (const x of xs) {
+      spots.push({
+        id: id++,
+        seatX: x,
+        seatZ: z - 0.08,
+        approachX: x,
+        approachZ: z + 0.96,
+        faceRotY: Math.PI, // Cleanly facing the Pelaminan stage!
+      });
+    }
+  }
+  return spots;
+})();
+
+export type WeddingNpcActivity =
+  | 'QUEUE_BUFFET'
+  | 'SIT_CHAIR'
+  | 'MINGLING'
+  | 'PHOTO_POSE'
+  | 'KRU_KATERING';
+
+export interface LivingNpcBrain {
+  id: string;
+  index: number;
+  isKruKatering: boolean;
+  activity: WeddingNpcActivity;
+  phase: 'walking' | 'acting';
+  targetX: number;
+  targetZ: number;
+  faceRotY: number;
+  actionTimer: number;
+  actionAnim: AnimationState;
+  chairId: number | null;
+  minglePairIdx: number | null;
+  kruStopIdx: number;
+  discoTargetX: number;
+  discoTargetZ: number;
+  angryTimer: number;
+  laughTimer: number;
+  reactLookX: number;
+  reactLookZ: number;
+}
+
+const BUFFET_QUEUE_SLOTS: ReadonlyArray<{ x: number; z: number; faceRotY: number }> = [
+  { x: -9.65, z: 0.4, faceRotY: -Math.PI / 2 },
+  { x: -9.65, z: -0.5, faceRotY: -Math.PI / 2 },
+  { x: -9.65, z: -2.2, faceRotY: -Math.PI / 2 },
+  { x: -9.65, z: -4.1, faceRotY: -Math.PI / 2 },
+  { x: -9.65, z: -5.2, faceRotY: -Math.PI / 2 },
+];
+
+const MINGLE_PAIR_SLOTS: ReadonlyArray<{
+  a: { x: number; z: number };
+  b: { x: number; z: number };
+}> = [
+  { a: { x: -1.75, z: 4.8 }, b: { x: -0.55, z: 4.8 } },
+  { a: { x: 0.85, z: 3.4 }, b: { x: 2.05, z: 3.4 } },
+  { a: { x: -1.75, z: -2.2 }, b: { x: -0.55, z: -2.2 } },
+  { a: { x: 0.85, z: -5.8 }, b: { x: 2.05, z: -5.8 } },
+  { a: { x: -1.5, z: -8.6 }, b: { x: -0.25, z: -8.6 } },
+  { a: { x: 8.6, z: -4.6 }, b: { x: 8.6, z: -3.4 } },
+];
+
+/** Strictly in front of (NEVER on!) the Pelaminan stage (z >= -13.35) */
+const PHOTO_POSE_SLOTS: ReadonlyArray<{ x: number; z: number; faceRotY: number }> = [
+  { x: -2.3, z: -12.6, faceRotY: Math.PI },
+  { x: -1.1, z: -12.85, faceRotY: Math.PI },
+  { x: 0.0, z: -12.95, faceRotY: Math.PI },
+  { x: 1.15, z: -12.85, faceRotY: Math.PI },
+  { x: 2.35, z: -12.6, faceRotY: Math.PI },
+  { x: -1.65, z: -11.9, faceRotY: 0 },
+  { x: 1.65, z: -11.9, faceRotY: 0 },
+];
+
+/** Kru Katering service stops cycling between West Buffet and Zone 3 Dapur Katering */
+const KRU_KATERING_STOPS: ReadonlyArray<{ x: number; z: number; faceRotY: number; anim: AnimationState }> = [
+  { x: -9.55, z: 0.2, faceRotY: -Math.PI / 2, anim: 'nod' }, // Buffet Sate restock
+  { x: -16.4, z: 5.5, faceRotY: -Math.PI / 2, anim: 'idle' }, // Kitchen South doorway
+  { x: -22.0, z: -4.5, faceRotY: -Math.PI / 2, anim: 'eat' }, // Kitchen Prep Counter
+  { x: -19.4, z: -2.0, faceRotY: Math.PI / 2, anim: 'nod' }, // Kitchen Center Prep
+  { x: -16.4, z: -11.2, faceRotY: Math.PI / 2, anim: 'idle' }, // Kitchen North doorway
+  { x: -9.55, z: -4.6, faceRotY: -Math.PI / 2, anim: 'nod' }, // Buffet Rendang restock
+];
+
+/**
+ * State Machine Director for the 15 Living Wedding Guest NPCs (including 2 Kru Katering).
+ * Driven by the Host in Mabar and synced at 8 Hz to all clients!
+ */
+export class LivingWeddingNpcDirector {
+  private readonly occupiedChairs = new Map<number, string>();
+  private readonly mingleSlotUsers = new Map<number, string>();
+
+  public reset(): void {
+    this.occupiedChairs.clear();
+    this.mingleSlotUsers.clear();
+  }
+
+  public isChairOccupied(chairId: number, ignoreOccupantId?: string): boolean {
+    const occ = this.occupiedChairs.get(chairId);
+    if (!occ) return false;
+    return occ !== ignoreOccupantId;
+  }
+
+  public occupyChair(chairId: number, occupantId: string): boolean {
+    if (this.isChairOccupied(chairId, occupantId)) return false;
+    this.occupiedChairs.set(chairId, occupantId);
+    return true;
+  }
+
+  public releaseChairByOccupant(occupantId: string): void {
+    for (const [cid, occ] of this.occupiedChairs.entries()) {
+      if (occ === occupantId) {
+        this.occupiedChairs.delete(cid);
+      }
+    }
+  }
+
+  public findNearestEmptyChair(
+    x: number,
+    z: number,
+    maxDist = 1.65,
+    ignoreOccupantId?: string,
+  ): WeddingChairSpot | null {
+    let best: WeddingChairSpot | null = null;
+    let bestDistSq = maxDist * maxDist;
+    for (let i = 0; i < WEDDING_CHAIR_SPOTS.length; i++) {
+      const ch = WEDDING_CHAIR_SPOTS[i];
+      if (this.isChairOccupied(ch.id, ignoreOccupantId)) continue;
+      const dxSeat = ch.seatX - x;
+      const dzSeat = ch.seatZ - z;
+      const dSeatSq = dxSeat * dxSeat + dzSeat * dzSeat;
+      const dxApp = ch.approachX - x;
+      const dzApp = ch.approachZ - z;
+      const dAppSq = dxApp * dxApp + dzApp * dzApp;
+      const dSq = Math.min(dSeatSq, dAppSq);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = ch;
+      }
+    }
+    return best;
+  }
+
+  public createBrain(index: number, id: string): LivingNpcBrain {
+    const isKru = index >= 13; // NPCs 13 & 14 are Kru Katering!
+    const discoAngle = (index / 15) * Math.PI * 2;
+    const brain: LivingNpcBrain = {
+      id,
+      index,
+      isKruKatering: isKru,
+      activity: isKru ? 'KRU_KATERING' : 'MINGLING',
+      phase: 'walking',
+      targetX: 0,
+      targetZ: 0,
+      faceRotY: Math.PI,
+      actionTimer: 0,
+      actionAnim: 'idle',
+      chairId: null,
+      minglePairIdx: null,
+      kruStopIdx: index === 13 ? 0 : 3,
+      discoTargetX: Math.cos(discoAngle) * 1.85,
+      discoTargetZ: -7.5 + (index % 8) * 1.95,
+      angryTimer: 0,
+      laughTimer: 0,
+      reactLookX: 0,
+      reactLookZ: 0,
+    };
+
+    // Seed initial diverse wedding activities so the hall feels alive from second 0!
+    if (isKru) {
+      this.assignKruNextStop(brain);
+    } else if (index < 4) {
+      this.assignSitChair(brain);
+    } else if (index < 7) {
+      this.assignQueueBuffet(brain);
+    } else if (index < 11) {
+      this.assignMingling(brain);
+    } else {
+      this.assignPhotoPose(brain);
+    }
+    return brain;
+  }
+
+  public releaseNpcSlots(brain: LivingNpcBrain): void {
+    if (brain.chairId !== null) {
+      if (this.occupiedChairs.get(brain.chairId) === brain.id) {
+        this.occupiedChairs.delete(brain.chairId);
+      }
+      brain.chairId = null;
+    }
+    if (brain.minglePairIdx !== null) {
+      if (this.mingleSlotUsers.get(brain.minglePairIdx) === brain.id) {
+        this.mingleSlotUsers.delete(brain.minglePairIdx);
+      }
+      brain.minglePairIdx = null;
+    }
+  }
+
+  public pickNextActivity(brain: LivingNpcBrain): void {
+    this.releaseNpcSlots(brain);
+
+    if (brain.isKruKatering) {
+      this.assignKruNextStop(brain);
+      return;
+    }
+
+    const r = Math.random();
+    if (r < 0.28) {
+      if (!this.assignSitChair(brain)) {
+        this.assignMingling(brain);
+      }
+    } else if (r < 0.54) {
+      this.assignQueueBuffet(brain);
+    } else if (r < 0.80) {
+      this.assignMingling(brain);
+    } else {
+      this.assignPhotoPose(brain);
+    }
+  }
+
+  private assignQueueBuffet(brain: LivingNpcBrain): void {
+    const slot = BUFFET_QUEUE_SLOTS[Math.floor(Math.random() * BUFFET_QUEUE_SLOTS.length)];
+    brain.activity = 'QUEUE_BUFFET';
+    brain.phase = 'walking';
+    brain.targetX = slot.x + (Math.random() - 0.5) * 0.35;
+    brain.targetZ = slot.z + (Math.random() - 0.5) * 0.35;
+    brain.faceRotY = slot.faceRotY;
+    brain.actionTimer = 4.0 + Math.random() * 2.2; // 4-6s eating!
+    brain.actionAnim = 'eat';
+  }
+
+  private assignSitChair(brain: LivingNpcBrain): boolean {
+    const available = WEDDING_CHAIR_SPOTS.filter((c) => !this.isChairOccupied(c.id));
+    if (available.length === 0) return false;
+    const chair = available[Math.floor(Math.random() * available.length)];
+    this.occupiedChairs.set(chair.id, brain.id);
+    brain.activity = 'SIT_CHAIR';
+    brain.phase = 'walking';
+    brain.chairId = chair.id;
+    brain.targetX = chair.approachX;
+    brain.targetZ = chair.approachZ;
+    brain.faceRotY = chair.faceRotY;
+    brain.actionTimer = 6.0 + Math.random() * 4.0; // 6-10s seated!
+    brain.actionAnim = 'sit';
+    return true;
+  }
+
+  private assignMingling(brain: LivingNpcBrain): void {
+    // Prefer joining a pair that already has 1 person standing there!
+    let chosenSlotKey = -1;
+    let targetPt = MINGLE_PAIR_SLOTS[0].a;
+    let partnerPt = MINGLE_PAIR_SLOTS[0].b;
+
+    for (let p = 0; p < MINGLE_PAIR_SLOTS.length; p++) {
+      const aKey = p * 2;
+      const bKey = p * 2 + 1;
+      const aTaken = this.mingleSlotUsers.has(aKey);
+      const bTaken = this.mingleSlotUsers.has(bKey);
+      if (aTaken && !bTaken) {
+        chosenSlotKey = bKey;
+        targetPt = MINGLE_PAIR_SLOTS[p].b;
+        partnerPt = MINGLE_PAIR_SLOTS[p].a;
+        break;
+      }
+      if (!aTaken && bTaken) {
+        chosenSlotKey = aKey;
+        targetPt = MINGLE_PAIR_SLOTS[p].a;
+        partnerPt = MINGLE_PAIR_SLOTS[p].b;
+        break;
+      }
+    }
+
+    if (chosenSlotKey < 0) {
+      const p = Math.floor(Math.random() * MINGLE_PAIR_SLOTS.length);
+      const side = Math.random() < 0.5 ? 0 : 1;
+      chosenSlotKey = p * 2 + side;
+      targetPt = side === 0 ? MINGLE_PAIR_SLOTS[p].a : MINGLE_PAIR_SLOTS[p].b;
+      partnerPt = side === 0 ? MINGLE_PAIR_SLOTS[p].b : MINGLE_PAIR_SLOTS[p].a;
+    }
+
+    this.mingleSlotUsers.set(chosenSlotKey, brain.id);
+    brain.activity = 'MINGLING';
+    brain.phase = 'walking';
+    brain.minglePairIdx = chosenSlotKey;
+    brain.targetX = targetPt.x;
+    brain.targetZ = targetPt.z;
+    brain.faceRotY = Math.atan2(partnerPt.x - targetPt.x, partnerPt.z - targetPt.z);
+    brain.actionTimer = 5.0 + Math.random() * 3.5;
+    const chatAnims: AnimationState[] = ['nod', 'nod', 'fan', 'phone'];
+    brain.actionAnim = chatAnims[Math.floor(Math.random() * chatAnims.length)];
+  }
+
+  private assignPhotoPose(brain: LivingNpcBrain): void {
+    const slot = PHOTO_POSE_SLOTS[Math.floor(Math.random() * PHOTO_POSE_SLOTS.length)];
+    brain.activity = 'PHOTO_POSE';
+    brain.phase = 'walking';
+    brain.targetX = slot.x;
+    brain.targetZ = slot.z;
+    brain.faceRotY = slot.faceRotY;
+    brain.actionTimer = 4.2 + Math.random() * 2.4;
+    brain.actionAnim = 'pose';
+  }
+
+  private assignKruNextStop(brain: LivingNpcBrain): void {
+    brain.kruStopIdx = (brain.kruStopIdx + 1) % KRU_KATERING_STOPS.length;
+    const stop = KRU_KATERING_STOPS[brain.kruStopIdx];
+    brain.activity = 'KRU_KATERING';
+    brain.phase = 'walking';
+    brain.targetX = stop.x;
+    brain.targetZ = stop.z;
+    brain.faceRotY = stop.faceRotY;
+    brain.actionTimer = 3.8 + Math.random() * 2.2;
+    brain.actionAnim = stop.anim;
+  }
+}
 
 export interface QteChoice {
   text: string;
@@ -1085,6 +1446,7 @@ export class AISystem {
     );
     pos.x = res.x;
     pos.z = res.z;
+    clampOutsidePelaminan(pos);
 
     // Rotation Deadzone: ONLY rotate smoothly when actual horizontal speed > 0.2m/s!
     root.rotation.y = rotateNpcWithDeadzone(

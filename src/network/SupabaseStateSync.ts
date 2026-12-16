@@ -59,6 +59,7 @@ export interface CompactPlayerPacket {
   m: 0 | 1;
   es: 0 | 1;
   sk: number;
+  pk?: 0 | 1;
   ts: number;
 }
 
@@ -85,6 +86,38 @@ export interface MpObjectiveActionPacket {
   taskId: MpTaskId;
   playerId: string;
   kind?: 'fuse' | 'organ';
+  x?: number;
+  z?: number;
+  dirX?: number;
+  dirZ?: number;
+}
+
+export type MpChaosEventKind = 'CHAOS_DISCO' | 'CHAOS_BLACKOUT';
+
+export interface MpChaosEventPacket {
+  kind: MpChaosEventKind;
+  duration: number;
+  triggeredBy: string;
+}
+
+export const MP_QUICK_CHAT_LINES: readonly string[] = [
+  'Saya keluarga mempelai!',
+  'Sate enak nih~',
+  'Woy bukan gue!',
+  'Awas ada WO!',
+];
+
+export interface MpQuickChatPacket {
+  playerId: string;
+  msgIdx: number;
+}
+
+export interface MpDetectiveScanPacket {
+  woId: string;
+  x: number;
+  z: number;
+  witnessNpcIdx?: number;
+  witnessText?: string;
 }
 
 export interface MpWhistleActionPacket {
@@ -158,6 +191,7 @@ export interface RemotePlayerTransform {
   isMimic: boolean;
   escaped: boolean;
   skin: number;
+  pocketLoot?: boolean;
   timestamp: number;
 }
 
@@ -187,6 +221,9 @@ export interface SupabaseSyncCallbacks {
   onRemotePlayerPacket?: (player: RemotePlayerTransform) => void;
   onNpcSnapshot?: (snapshot: DecodedNpcSnapshot) => void;
   onObjectiveAction?: (packet: MpObjectiveActionPacket) => void;
+  onChaosEvent?: (packet: MpChaosEventPacket) => void;
+  onQuickChat?: (packet: MpQuickChatPacket) => void;
+  onDetectiveScan?: (packet: MpDetectiveScanPacket) => void;
   onWhistleAction?: (packet: MpWhistleActionPacket) => void;
   onRescueAction?: (packet: MpRescueActionPacket) => void;
   onEscapeAction?: (packet: MpEscapeActionPacket) => void;
@@ -206,6 +243,8 @@ const ANIM_TABLE: readonly AnimationState[] = [
   'fan',
   'nod',
   'whistle',
+  'sit',
+  'dance',
 ];
 
 const ITEM_TABLE: readonly ItemType[] = [
@@ -501,6 +540,7 @@ export class SupabaseStateSync implements IStateSync {
         isMimic: pkt.m === 1,
         escaped: pkt.es === 1,
         skin: pkt.sk,
+        pocketLoot: pkt.pk === 1,
         timestamp: pkt.ts,
       };
 
@@ -560,6 +600,24 @@ export class SupabaseStateSync implements IStateSync {
     channel.on('broadcast', { event: 'ob' }, ({ payload }) => {
       if (payload) {
         this.callbacks.onObjectiveAction?.(payload as MpObjectiveActionPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'ch' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onChaosEvent?.(payload as MpChaosEventPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'qc' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onQuickChat?.(payload as MpQuickChatPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'dt' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onDetectiveScan?.(payload as MpDetectiveScanPacket);
       }
     });
 
@@ -720,6 +778,7 @@ export class SupabaseStateSync implements IStateSync {
       isMimic: boolean;
       escaped: boolean;
       skin: number;
+      pocketLoot?: boolean;
     },
     force = false,
   ): void {
@@ -743,6 +802,7 @@ export class SupabaseStateSync implements IStateSync {
       m: data.isMimic ? 1 : 0,
       es: data.escaped ? 1 : 0,
       sk: data.skin,
+      pk: data.pocketLoot ? 1 : 0,
       ts: Math.round(now),
     };
 
@@ -794,6 +854,18 @@ export class SupabaseStateSync implements IStateSync {
 
   public broadcastObjectiveAction(packet: MpObjectiveActionPacket): void {
     this.sendBroadcast('ob', packet);
+  }
+
+  public broadcastChaosEvent(packet: MpChaosEventPacket): void {
+    this.sendBroadcast('ch', packet);
+  }
+
+  public broadcastQuickChat(packet: MpQuickChatPacket): void {
+    this.sendBroadcast('qc', packet);
+  }
+
+  public broadcastDetectiveScan(packet: MpDetectiveScanPacket): void {
+    this.sendBroadcast('dt', packet);
   }
 
   public broadcastWhistleAction(packet: MpWhistleActionPacket): void {
@@ -1066,27 +1138,55 @@ export function computeRoundComedyAwards(
     });
   }
 
-  // 2. "WO Mata Elang" — Sharpest Staff WO (catches minus false whistles)
+  // 2. Staff WO Title — STRICTLY matches real stats! NEVER award "WO Mata Elang" if catches === 0!
+  let awardedWoPenaltyTitleId: string | null = null;
   if (wos.length > 0) {
     const bestWo = [...wos].sort(
       (a, b) => b.catchesMade * 5 - b.wrongWhistles * 2 - (a.catchesMade * 5 - a.wrongWhistles * 2),
     )[0];
-    awards.push({
-      id: 'mata_elang',
-      icon: '🦅',
-      title: 'WO Mata Elang',
-      winnerName: bestWo.nickname,
-      subtitle:
-        bestWo.catchesMade > 0
-          ? `Menangkap ${bestWo.catchesMade} penyusup (salah tangkap: ${bestWo.wrongWhistles}x)`
-          : bestWo.wrongWhistles > 0
-            ? `Paling rajin tiup peluit (${bestWo.wrongWhistles}x salah orang 😅)`
-            : 'Patroli penuh wibawa pakai kacamata hitam!',
-      role: 'wo',
-    });
+
+    if (bestWo.catchesMade > 0) {
+      awards.push({
+        id: 'mata_elang',
+        icon: '🦅',
+        title: 'WO Mata Elang',
+        winnerName: bestWo.nickname,
+        subtitle: `Menangkap ${bestWo.catchesMade} penyusup (salah tangkap: ${bestWo.wrongWhistles}x)`,
+        role: 'wo',
+      });
+    } else if (bestWo.wrongWhistles >= 3) {
+      awardedWoPenaltyTitleId = bestWo.id;
+      awards.push({
+        id: 'butuh_kacamata',
+        icon: '👓',
+        title: 'WO Butuh Kacamata',
+        winnerName: bestWo.nickname,
+        subtitle: `0 tangkapan & ${bestWo.wrongWhistles}x salah tiup peluit ke tamu polos!`,
+        role: 'wo',
+      });
+    } else if (bestWo.wrongWhistles > 0) {
+      awardedWoPenaltyTitleId = bestWo.id;
+      awards.push({
+        id: 'salah_alamat',
+        icon: '🎺',
+        title: 'WO Salah Alamat',
+        winnerName: bestWo.nickname,
+        subtitle: `0 tangkapan — ${bestWo.wrongWhistles}x salah tegur tamu kondangan!`,
+        role: 'wo',
+      });
+    } else {
+      awards.push({
+        id: 'patroli_santai',
+        icon: '🕶️',
+        title: 'WO Jalan-Jalan Santai',
+        winnerName: bestWo.nickname,
+        subtitle: '0 tangkapan & 0 peluit — patroli tebar pesona doang!',
+        role: 'wo',
+      });
+    }
   }
 
-  // 3. "Tukang Bungkus Tupperware" — Best Heist Contributor / Tupperware Packer
+  // 3. "Tukang Bungkus Tupperware" — Only earned when player actually packed Tupperware or finished tasks!
   if (penyusups.length > 0) {
     const bestLooter = [...penyusups].sort(
       (a, b) =>
@@ -1094,19 +1194,37 @@ export function computeRoundComedyAwards(
         b.tasksCompleted * 2 -
         ((a.packedTupperware ? 3 : 0) + a.tasksCompleted * 2),
     )[0];
-    awards.push({
-      id: 'tupperware',
-      icon: '🥡',
-      title: 'Tukang Bungkus Tupperware',
-      winnerName: bestLooter.nickname,
-      subtitle: bestLooter.packedTupperware
-        ? `Sukses bungkus Tupperware Emak + ${bestLooter.tasksCompleted} misi!`
-        : `Menyelesaikan ${bestLooter.tasksCompleted} misi kondangan!`,
-      role: 'penyusup',
-    });
+    if (bestLooter.packedTupperware) {
+      awards.push({
+        id: 'tupperware',
+        icon: '🥡',
+        title: 'Tukang Bungkus Tupperware',
+        winnerName: bestLooter.nickname,
+        subtitle: `Sukses bungkus Tupperware Emak + ${bestLooter.tasksCompleted} misi!`,
+        role: 'penyusup',
+      });
+    } else if (bestLooter.tasksCompleted > 0) {
+      awards.push({
+        id: 'heist_mvp',
+        icon: '🍢',
+        title: 'Pemburu Prasmanan',
+        winnerName: bestLooter.nickname,
+        subtitle: `Menyelesaikan ${bestLooter.tasksCompleted} misi kondangan!`,
+        role: 'penyusup',
+      });
+    } else {
+      awards.push({
+        id: 'numpang_nonton',
+        icon: '👀',
+        title: 'Tamu Numpang Nonton',
+        winnerName: bestLooter.nickname,
+        subtitle: 'Belum sempat selesaikan misi tapi tetap hadir kondangan!',
+        role: 'penyusup',
+      });
+    }
   }
 
-  // 4. Bonus Award: "Pahlawan Pos Satpam" if someone made a rescue, or "Salah Alamat" if WO whiffed
+  // 4. Bonus Award: "Pahlawan Pos Satpam" if someone made a rescue, or "Maaf Salah Orang!" for a different whiffing WO
   const bestRescuer = penyusups
     .filter((p) => p.rescuesMade > 0)
     .sort((a, b) => b.rescuesMade - a.rescuesMade)[0];
@@ -1121,7 +1239,7 @@ export function computeRoundComedyAwards(
     });
   } else {
     const mostWhiffedWo = wos
-      .filter((w) => w.wrongWhistles > 0)
+      .filter((w) => w.wrongWhistles > 0 && w.id !== awardedWoPenaltyTitleId)
       .sort((a, b) => b.wrongWhistles - a.wrongWhistles)[0];
     if (mostWhiffedWo) {
       awards.push({

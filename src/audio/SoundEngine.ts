@@ -823,8 +823,96 @@ export class SoundEngine {
   public setRemixMode(active: boolean): void {
     this.remixMode = active;
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(active ? 0.16 : 0.085, this.ctx.currentTime, 0.08);
+      this.musicGain.gain.setTargetAtTime(active ? 0.22 : 0.085, this.ctx.currentTime, 0.06);
     }
+  }
+
+  /**
+   * Crisp detective radar ping + magnifying clue chime for Staff WO's "Tanya Saksi" ability!
+   */
+  public playDetectiveScan(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const notes = [659.25, 880, 1174.66];
+    notes.forEach((freq, i) => {
+      const start = t + i * 0.075;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.06, start + 0.14);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.22, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  }
+
+  /**
+   * Dramatic wedding crowd gasp ("OOHHH!!") when Staff WO catches a Penyusup ("TERCYDUK!!")!
+   */
+  public playCrowdGasp(): void {
+    if (!this.ready() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+
+    // Breathy chorus formant gasp sweep
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1350, t);
+    bp.frequency.exponentialRampToValueAtTime(620, t + 0.36);
+    bp.Q.value = 3.2;
+
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, t);
+    ng.gain.linearRampToValueAtTime(0.36, t + 0.06);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    src.connect(bp).connect(ng).connect(this.sfxGain!);
+    src.start(t);
+    src.stop(t + 0.44);
+
+    // Subtle vocal chord "ooh!" harmonics
+    [330, 415.3, 493.88].forEach((f) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f * 1.12, t + 0.03);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.86, t + 0.38);
+      g.gain.setValueAtTime(0.001, t + 0.03);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(t + 0.03);
+      osc.stop(t + 0.42);
+    });
+  }
+
+  /**
+   * Crisp rising golden bell chime when a Penyusup completes an objective task!
+   */
+  public playTaskCompleteChime(): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const start = t + i * 0.065;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.24, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, start + (i === 3 ? 0.36 : 0.16));
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + 0.38);
+    });
   }
 
   /**
@@ -919,8 +1007,39 @@ export class SoundEngine {
         }
       }
 
-      // 2. Warm Upright Acoustic Bass (root on 0, fifth on 4, pickup on 7)
-      if (inBar === 0 || inBar === 4 || inBar === 7) {
+      // 2. Warm Upright Acoustic Bass (or Punchy Dangdut Disco Fever Bass Synth during Remix!)
+      if (this.remixMode) {
+        // Driving 8th-note upbeat Dangdut Disco octave-pumping bass synth + punchy kick thump!
+        const bFreq = inBar % 2 === 0 ? bassRoots[bar] : bassFifths[bar];
+        const osc = this.ctx.createOscillator();
+        const lp = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(bFreq * (inBar % 4 === 3 ? 2.0 : 1.0), t);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1150, t);
+        lp.frequency.exponentialRampToValueAtTime(320, t + 0.18);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.46, t + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+        osc.connect(lp).connect(g).connect(this.musicGain);
+        osc.start(t);
+        osc.stop(t + 0.2);
+
+        // Kendang / Disco 4-on-the-floor kick pulse on even steps!
+        if (inBar % 2 === 0) {
+          const kick = this.ctx.createOscillator();
+          const kg = this.ctx.createGain();
+          kick.type = 'sine';
+          kick.frequency.setValueAtTime(145, t);
+          kick.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+          kg.gain.setValueAtTime(0.55, t);
+          kg.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+          kick.connect(kg).connect(this.musicGain);
+          kick.start(t);
+          kick.stop(t + 0.15);
+        }
+      } else if (inBar === 0 || inBar === 4 || inBar === 7) {
         const bFreq = inBar === 4 ? bassFifths[bar] : bassRoots[bar];
         const osc = this.ctx.createOscillator();
         const lp = this.ctx.createBiquadFilter();

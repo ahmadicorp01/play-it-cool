@@ -49,6 +49,9 @@ export class CameraController {
   private shakeTimeRemaining = 0;
   private shakeDuration = 0.001;
   private shakeIntensity = 0;
+  private punchFovOffset = 0;
+  private punchTimeRemaining = 0;
+  private punchDuration = 0.001;
   private bounds: RectBounds | null = null;
   private initialized = false;
 
@@ -148,6 +151,15 @@ export class CameraController {
     this.shakeTimeRemaining = Math.max(this.shakeTimeRemaining, durationSeconds);
   }
 
+  /**
+   * Dramatic instant FOV punch zoom (e.g. -10° on WO catch!) that smoothly eases back out.
+   */
+  public triggerPunchZoom(fovDelta = -10, durationSeconds = 0.42): void {
+    this.punchFovOffset = fovDelta;
+    this.punchDuration = Math.max(durationSeconds, 0.1);
+    this.punchTimeRemaining = this.punchDuration;
+  }
+
   public update(ctx: CameraUpdateContext): void {
     if (!this.initialized) {
       this.snapTo(ctx.targetPos, this.yaw);
@@ -156,14 +168,24 @@ export class CameraController {
     const dt = Math.min(Math.max(ctx.dt, 0), 0.1);
     const speed = Math.hypot(ctx.velocityX, ctx.velocityZ);
 
-    // Smooth FOV transition between FPS (68°, +5° sprint boost) and Close TPS (58°)
-    const targetFov =
+    let activePunch = 0;
+    if (this.punchTimeRemaining > 0) {
+      this.punchTimeRemaining = Math.max(0, this.punchTimeRemaining - dt);
+      const t = this.punchTimeRemaining / this.punchDuration;
+      // Snappy ease-out curve so the punch hits immediately and glides back smoothly
+      activePunch = this.punchFovOffset * t * t;
+    }
+
+    // Smooth FOV transition between FPS (68°, +5° sprint boost) and Close TPS (58°) + Punch Zoom
+    const baseFov =
       this.mode === 'fps' ? (ctx.isSprinting ? 74 : 68) : ctx.isSprinting ? 63 : 58;
+    const targetFov = baseFov + activePunch;
     if (Math.abs(this.currentFov - targetFov) > 0.05) {
+      const fovSpeed = activePunch !== 0 ? 20 : 8;
       this.currentFov = THREE.MathUtils.lerp(
         this.currentFov,
         targetFov,
-        1 - Math.exp(-8 * dt),
+        1 - Math.exp(-fovSpeed * dt),
       );
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();

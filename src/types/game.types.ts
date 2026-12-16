@@ -10,7 +10,9 @@ export type AnimationState =
   | 'pose'
   | 'fan'
   | 'nod'
-  | 'whistle';
+  | 'whistle'
+  | 'sit'
+  | 'dance';
 
 export type EmoteType =
   | 'none'

@@ -1012,10 +1012,63 @@ export class CharacterAnimator {
         rElZ = -0.4;
         break;
       }
+
+      case 'sit': {
+        // Cleanly seated on a wedding chair with subtle polite nodding!
+        const nod = Math.sin(t * 2.8);
+        bodyY = -0.085 + Math.sin(t * 2.0) * 0.008;
+        spineX = 0.04 + Math.max(0, nod) * 0.05;
+        headX = 0.06 + Math.max(0, nod) * 0.14;
+        headY = Math.sin(t * 0.9) * 0.1;
+
+        lHipX = -1.36;
+        rHipX = -1.36;
+        lKneeX = 1.4;
+        rKneeX = 1.4;
+
+        lShX = -0.42;
+        lShZ = -0.12;
+        lElX = -0.68;
+        rShX = -0.42;
+        rShZ = 0.12;
+        rElX = -0.68;
+        break;
+      }
+
+      case 'dance': {
+        // Energetic Dangdut Disco Fever bounce, hip sway & alternating arms up!
+        const beat = t * 11.5;
+        const bounce = Math.abs(Math.sin(beat));
+        const sway = Math.sin(beat * 0.5);
+        bodyY = bounce * 0.14;
+        bodyRotY = sway * 0.26;
+        spineX = 0.06 - bounce * 0.08;
+        spineY = sway * 0.22;
+        spineZ = sway * 0.14;
+        headX = -0.06 + bounce * 0.12;
+        headY = -sway * 0.18;
+        headZ = sway * 0.14;
+
+        lHipX = -0.25 + sway * 0.32;
+        lKneeX = 0.22 + bounce * 0.42;
+        rHipX = -0.25 - sway * 0.32;
+        rKneeX = 0.22 + (1 - bounce) * 0.42;
+
+        lShX = -1.75 + Math.sin(beat) * 0.55;
+        lShZ = -0.42 - sway * 0.2;
+        lElX = -0.75 + Math.cos(beat) * 0.35;
+        lElZ = 0.25;
+
+        rShX = -1.75 - Math.sin(beat) * 0.55;
+        rShZ = 0.42 - sway * 0.2;
+        rElX = -0.75 - Math.cos(beat) * 0.35;
+        rElZ = -0.25;
+        break;
+      }
     }
 
     // Seated override: bends Hips & Knees naturally on wedding chairs!
-    if (this.seated) {
+    if (this.seated && this.state !== 'sit') {
       bodyY = -0.08 + Math.sin(t * 2.0) * 0.008;
       lHipX = -1.36;
       rHipX = -1.36;

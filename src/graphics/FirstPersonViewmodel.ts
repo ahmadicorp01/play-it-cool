@@ -145,23 +145,23 @@ export class FirstPersonViewmodel {
     this.root.add(this.leftHandPivot, this.rightHandPivot);
 
     this.propZuppa = createProp('zuppa_soup_bowl');
-    this.propZuppa.scale.setScalar(0.36);
-    this.propZuppa.position.set(-0.07, 0.015, -0.04);
+    this.propZuppa.scale.setScalar(0.27);
+    this.propZuppa.position.set(-0.04, 0.01, -0.04);
     this.rightHandPivot.add(this.propZuppa);
 
     this.propPlate = createProp('food_plate');
-    this.propPlate.scale.setScalar(0.34);
-    this.propPlate.position.set(0.055, 0.02, -0.045);
-    this.leftHandPivot.add(this.propPlate);
+    this.propPlate.scale.setScalar(0.28);
+    this.propPlate.position.set(-0.04, 0.012, -0.04);
+    this.rightHandPivot.add(this.propPlate);
 
     this.propSirup = createProp('sirup_glass');
-    this.propSirup.scale.setScalar(0.4);
-    this.propSirup.position.set(-0.01, -0.015, -0.03);
+    this.propSirup.scale.setScalar(0.32);
+    this.propSirup.position.set(-0.01, -0.01, -0.03);
     this.rightHandPivot.add(this.propSirup);
 
     this.propKresek = createProp('kresek_loot');
-    this.propKresek.scale.setScalar(0.34);
-    this.propKresek.position.set(0, -0.125, -0.035);
+    this.propKresek.scale.setScalar(0.27);
+    this.propKresek.position.set(0, -0.1, -0.03);
     this.rightHandPivot.add(this.propKresek);
 
     this.propPhone = buildViewmodelPhone();
@@ -245,104 +245,91 @@ export class FirstPersonViewmodel {
     let showLeft = false;
     let showRight = false;
 
-    let lx = -0.22;
-    let ly = -0.2;
-    let lz = -0.4;
-    let lrx = 0.15;
+    let lx = -0.27;
+    let ly = -0.25;
+    let lz = -0.44;
+    let lrx = 0.14;
     let lry = 0.24;
     let lrz = -0.08;
 
-    let rx = 0.22;
-    let ry = -0.19;
-    let rz = -0.4;
-    let rrx = 0.15;
-    let rry = -0.22;
+    let rx = 0.28;
+    let ry = -0.25;
+    let rz = -0.44;
+    let rrx = 0.14;
+    let rry = -0.24;
     let rrz = 0.08;
 
     if (isPhone) {
       showRight = true;
       this.propPhone.visible = true;
-      rx = 0.18;
-      ry = -0.13 + Math.sin(t * 4.2) * 0.007;
-      rz = -0.38;
-      rrx = 0.36;
+      rx = 0.24;
+      ry = -0.18 + Math.sin(t * 4.2) * 0.007;
+      rz = -0.4;
+      rrx = 0.34;
       rry = -0.3;
       rrz = 0.1;
     } else if (isFan) {
       showRight = true;
       this.propFan.visible = true;
       const wave = Math.sin(t * 15.0);
-      rx = 0.16 + wave * 0.036;
-      ry = -0.15 + Math.abs(wave) * 0.012;
-      rz = -0.38;
-      rrx = 0.22;
-      rry = -0.26 + wave * 0.38;
-      rrz = 0.1 + wave * 0.32;
+      rx = 0.23 + wave * 0.034;
+      ry = -0.2 + Math.abs(wave) * 0.012;
+      rz = -0.4;
+      rrx = 0.2;
+      rry = -0.26 + wave * 0.36;
+      rrz = 0.1 + wave * 0.3;
     } else if (state.isEating || state.heldItem === 'food_plate') {
-      showLeft = true;
+      // Sleek single bottom-right hand holding plate (shows spoon in left only while actively eating!)
       showRight = true;
+      showLeft = state.isEating;
       this.propPlate.visible = true;
-      this.propSpoon.visible = true;
+      this.propSpoon.visible = state.isEating;
 
-      lx = -0.18;
-      ly = -0.18 + idleBreath;
-      lz = -0.42;
-      lrx = 0.12;
-      lry = 0.28;
-      lrz = -0.06;
+      rx = 0.27;
+      ry = -0.25 + idleBreath;
+      rz = -0.44;
+      rrx = 0.12;
+      rry = -0.26;
+      rrz = 0.06;
 
       if (state.isEating) {
         const scoop = (Math.sin(t * 6.5) + 1) * 0.5;
-        rx = 0.16 - scoop * 0.11;
-        ry = -0.18 + scoop * 0.1;
-        rz = -0.38 + scoop * 0.07;
-        rrx = 0.2 + scoop * 0.35;
-        rry = -0.52 - scoop * 0.22;
-        rrz = 0.22;
-      } else {
-        rx = 0.22;
-        ry = -0.2;
-        rz = -0.41;
-        rrx = 0.14;
-        rry = -0.35;
-        rrz = 0.1;
+        rx = 0.21 - scoop * 0.06;
+        ry = -0.21 + scoop * 0.07;
+        rz = -0.41 + scoop * 0.05;
+        lx = -0.22;
+        ly = -0.24 + scoop * 0.04;
+        lz = -0.43;
       }
     } else if (state.heldItem === 'zuppa_soup') {
-      showLeft = true;
+      // Sleek bottom-right placement so the center crosshair stays 100% clear!
       showRight = true;
       this.propZuppa.visible = true;
-      rx = 0.12;
-      ry = -0.175;
-      rz = -0.42;
+      rx = 0.28;
+      ry = -0.255;
+      rz = -0.44;
       rrx = 0.08;
-      rry = -0.18;
+      rry = -0.22;
       rrz = 0.06;
-
-      lx = -0.13;
-      ly = -0.18;
-      lz = -0.42;
-      lrx = 0.08;
-      lry = 0.26;
-      lrz = -0.08;
     } else if (state.heldItem === 'sirup_glass') {
       showRight = true;
       this.propSirup.visible = true;
-      rx = 0.2;
-      ry = -0.18 + idleBreath;
-      rz = -0.41;
+      rx = 0.27;
+      ry = -0.245 + idleBreath;
+      rz = -0.44;
       rrx = 0.08;
-      rry = -0.15;
+      rry = -0.18;
       rrz = 0.04;
     } else if (state.heldItem === 'kresek_loot') {
       showRight = true;
       this.propKresek.visible = true;
-      const swing = Math.sin(this.bobPhase) * 0.16 * Math.min(1, state.moveSpeedNorm);
-      rx = 0.22;
-      ry = -0.15;
-      rz = -0.42;
+      const swing = Math.sin(this.bobPhase) * 0.15 * Math.min(1, state.moveSpeedNorm);
+      rx = 0.29;
+      ry = -0.225;
+      rz = -0.45;
       rrx = 0.08 + swing;
-      rry = -0.2;
-      rrz = 0.06 + swing * 0.45;
+      rry = -0.22;
+      rrz = 0.06 + swing * 0.42;
     }
 
     this.leftHandPivot.visible = showLeft;

@@ -20,7 +20,10 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { McChaosEventId } from './WeddingEventDirector';
 import {
   computeRoundComedyAwards,
+  MP_QUICK_CHAT_LINES,
   type DecodedNpcSnapshot,
+  type MpChaosEventPacket,
+  type MpDetectiveScanPacket,
   type MpEmoteBroadcastPacket,
   type MpEscapeActionPacket,
   type MpMatchDurationMinutes,
@@ -28,6 +31,7 @@ import {
   type MpMatchStartPacket,
   type MpObjectiveActionPacket,
   type MpPlayerRoundStats,
+  type MpQuickChatPacket,
   type MpRescueActionPacket,
   type MpRole,
   type MpRoleAssignment,
@@ -37,19 +41,25 @@ import {
   type RemotePlayerTransform,
   type SupabaseStateSync,
 } from '../network/SupabaseStateSync';
+import {
+  clampOutsidePelaminan,
+  LivingWeddingNpcDirector,
+  WEDDING_CHAIR_SPOTS,
+  type LivingNpcBrain,
+  type WeddingChairSpot,
+} from './AISystem';
 
 export interface MpNpcAgent {
   index: number;
   id: string;
   skin: number; // 0..2 Batik, 3 Kebaya
+  isKruKatering: boolean;
   rig: CharacterRig;
   animator: CharacterAnimator;
   navigator: NpcNavigator;
-  waypoints: Vec3[];
-  currentWp: number;
-  waitTimer: number;
-  idleAnim: AnimationState;
+  brain: LivingNpcBrain;
   moveSpeed: number;
+  baseY: number;
   // Remote client 60 FPS interpolation targets
   targetX: number;
   targetZ: number;
@@ -68,6 +78,12 @@ export interface MpRemotePlayer {
   heldMesh: THREE.Object3D | null;
   allyMarker: THREE.Mesh | null;
   dangerSprite: THREE.Sprite | null;
+  woFlashlight: THREE.SpotLight | null;
+  woFlashlightTarget: THREE.Object3D | null;
+  woFlashlightBeam: THREE.Mesh | null;
+  pocketBulgeMesh: THREE.Group | null;
+  pocketLoot: boolean;
+  steamAccum: number;
   // 60 FPS Entity Interpolation state
   targetX: number;
   targetZ: number;
@@ -80,6 +96,24 @@ export interface MpRemotePlayer {
   catchGraceTimer: number;
 }
 
+export interface MpEvidenceClue {
+  id: string;
+  taskId: MpTaskId;
+  playerId: string;
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  age: number;
+  maxAge: number;
+  directionSampled: boolean;
+  highlightTimer: number;
+  group: THREE.Group;
+  footprintsGroup: THREE.Group;
+  beaconRing: THREE.Mesh;
+  badgeSprite: THREE.Sprite;
+}
+
 export interface MpHudSnapshot {
   role: MpRole;
   timeRemaining: number;
@@ -88,6 +122,10 @@ export interface MpHudSnapshot {
   whistleCharges: number;
   maxWhistleCharges: number;
   isMimicMode: boolean;
+  isSeated: boolean;
+  carriedLoot: ItemType;
+  isLootPocketed: boolean;
+  detectiveCooldown: number;
   isCaught: boolean;
   isCatchGrace: boolean;
   catchGraceRemaining: number;
@@ -98,12 +136,16 @@ export interface MpHudSnapshot {
   alivePenyusupCount: number;
   totalPenyusupCount: number;
   mcEvent: McChaosEventId | null;
+  isBlackoutActive: boolean;
+  isDiscoActive: boolean;
   isOfflinePractice: boolean;
 }
 
 export interface MpControllerCallbacks {
   onToast: (msg: string, tone?: 'default' | 'good' | 'twist') => void;
   onCameraShake: (intensity: number, duration: number) => void;
+  onCatchImpact: (duration: number) => void;
+  onLocalKnockback: (dirX: number, dirZ: number, distance: number) => void;
   onBlackoutStateChange: (active: boolean) => void;
   onRemixStateChange: (active: boolean) => void;
   onMatchEnded: (packet: MpMatchEndPacket, isOfflinePractice: boolean) => void;
@@ -116,23 +158,44 @@ export const MP_NPC_MIMIC_SPEED = 1.65;
 /** Open courtyard position for the Pos Satpam Jail Cage right beside Gapura Janur */
 export const POS_SATPAM_POS = new THREE.Vector3(-5.8, 0, 14.6);
 
-/** 15 AI Guest NPC Patrol Routes spread across Aula Utama, Buffet, Pelaminan, Dapur, VIP, & Courtyard */
-const FIFTEEN_NPC_ROUTES: Array<{ skin: number; waypoints: Vec3[] }> = [
-  { skin: 0, waypoints: [{ x: -1.4, y: 0, z: 5.0 }, { x: -1.4, y: 0, z: -10.8 }, { x: -8.6, y: 0, z: -10.2 }, { x: -8.6, y: 0, z: 5.2 }] },
-  { skin: 1, waypoints: [{ x: 1.5, y: 0, z: -10.0 }, { x: 1.5, y: 0, z: 5.4 }, { x: 8.8, y: 0, z: 2.0 }, { x: 8.8, y: 0, z: -9.0 }] },
-  { skin: 2, waypoints: [{ x: -8.8, y: 0, z: 2.0 }, { x: -8.8, y: 0, z: -5.4 }, { x: -1.2, y: 0, z: -11.4 }, { x: -8.8, y: 0, z: -2.0 }] },
-  { skin: 3, waypoints: [{ x: 8.8, y: 0, z: -7.0 }, { x: 1.6, y: 0, z: -11.8 }, { x: -8.4, y: 0, z: -8.0 }, { x: 1.4, y: 0, z: 3.0 }] },
-  { skin: 0, waypoints: [{ x: -9.2, y: 0, z: 6.2 }, { x: -1.8, y: 0, z: 6.4 }, { x: 4.5, y: 0, z: 6.0 }, { x: -2.0, y: 0, z: -2.0 }] },
-  { skin: 1, waypoints: [{ x: 2.0, y: 0, z: 8.2 }, { x: -2.2, y: 0, z: 8.2 }, { x: -1.5, y: 0, z: -4.5 }, { x: 8.6, y: 0, z: -4.0 }] },
-  { skin: 2, waypoints: [{ x: -16.5, y: 0, z: 5.5 }, { x: -16.5, y: 0, z: -11.2 }, { x: -8.8, y: 0, z: -11.2 }, { x: -9.0, y: 0, z: 5.8 }] },
-  { skin: 3, waypoints: [{ x: 16.0, y: 0, z: -3.5 }, { x: 21.5, y: 0, z: -3.5 }, { x: 21.5, y: 0, z: -10.0 }, { x: 15.8, y: 0, z: -6.0 }] },
-  { skin: 0, waypoints: [{ x: 16.8, y: 0, z: 4.2 }, { x: 22.0, y: 0, z: 3.8 }, { x: 15.6, y: 0, z: -3.2 }, { x: 8.8, y: 0, z: -3.2 }] },
-  { skin: 1, waypoints: [{ x: -17.5, y: 0, z: -14.5 }, { x: -22.5, y: 0, z: -14.5 }, { x: -22.0, y: 0, z: -4.5 }, { x: -16.2, y: 0, z: -4.5 }] },
-  { skin: 2, waypoints: [{ x: -3.5, y: 0, z: -12.6 }, { x: 3.5, y: 0, z: -12.6 }, { x: 8.5, y: 0, z: -11.5 }, { x: -8.5, y: 0, z: -11.5 }] },
-  { skin: 3, waypoints: [{ x: 0.0, y: 0, z: 14.5 }, { x: 4.0, y: 0, z: 14.5 }, { x: 1.5, y: 0, z: 7.5 }, { x: -1.5, y: 0, z: 13.8 }] },
-  { skin: 0, waypoints: [{ x: -8.8, y: 0, z: 13.0 }, { x: -9.2, y: 0, z: 7.2 }, { x: -8.8, y: 0, z: -1.5 }, { x: -1.6, y: 0, z: 4.5 }] },
-  { skin: 1, waypoints: [{ x: 7.5, y: 0, z: 3.5 }, { x: 1.4, y: 0, z: 3.5 }, { x: 1.4, y: 0, z: -7.5 }, { x: 8.6, y: 0, z: -7.5 }] },
-  { skin: 3, waypoints: [{ x: -2.0, y: 0, z: -6.5 }, { x: -9.0, y: 0, z: -6.5 }, { x: -9.0, y: 0, z: 1.5 }, { x: -1.6, y: 0, z: 1.5 }] },
+const FIFTEEN_NPC_SPAWNS: Array<{ skin: number; x: number; z: number }> = [
+  { skin: 0, x: -5.3, z: -5.4 },
+  { skin: 1, x: 5.3, z: -2.6 },
+  { skin: 2, x: -3.8, z: 0.2 },
+  { skin: 3, x: 3.8, z: -8.2 },
+  { skin: 0, x: -9.5, z: 0.4 },
+  { skin: 1, x: -9.5, z: -2.2 },
+  { skin: 2, x: -9.5, z: -4.4 },
+  { skin: 3, x: -1.7, z: 4.8 },
+  { skin: 0, x: -0.5, z: 4.8 },
+  { skin: 1, x: 0.9, z: -5.8 },
+  { skin: 2, x: 2.0, z: -5.8 },
+  { skin: 3, x: -1.2, z: -12.8 },
+  { skin: 0, x: 1.2, z: -12.8 },
+  // 2x Kru Katering (indices 13 & 14) cycling between Buffet & Dapur!
+  { skin: 1, x: -10.0, z: -1.4 },
+  { skin: 2, x: -18.5, z: -4.5 },
+];
+
+const BLACKOUT_PANIC_BUBBLES: readonly string[] = [
+  'LOH MATI LAMPU?!',
+  'ZUPPA GUE MANA?!',
+  'GELAP BANGET WOI!',
+  'ADUH KESANDUNG KURSI!',
+  'HP GUE MANA?!',
+];
+
+const DISCO_PARTY_BUBBLES: readonly string[] = [
+  'ASIK TARIK SIS!! 💃',
+  'GOYANG DONG!! 🕺',
+  'SEMONGKO!! 🎶',
+  'ORGAN TUNGGAL MELEDAK!!',
+];
+
+const LAUGH_WO_BUBBLES: readonly string[] = [
+  'HAHA SALAH ORANG!',
+  'WKWK WO NYA NGANTUK!',
+  'HAHA MALU-MALUIN AJA!',
 ];
 
 const PENYUSUP_SPAWNS: Vec3[] = [
@@ -146,12 +209,198 @@ const PENYUSUP_SPAWNS: Vec3[] = [
 
 const WO_SPAWNS: Vec3[] = [
   { x: 0, y: 0, z: 12.2 },
-  { x: 0, y: 0, z: -13.0 },
+  { x: 0, y: 0, z: -12.5 },
   { x: 14.8, y: 0, z: -3.5 },
 ];
 
-const NPC_IDLE_ANIMS: AnimationState[] = ['idle', 'eat', 'phone', 'fan', 'nod', 'pose'];
 const MC_EVENT_POOL: McChaosEventId[] = ['photo_session', 'golden_spotlight', 'buffet_inspection'];
+
+function createPocketBulgeVisual(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'pocket_loot_bulge';
+  // Subtle stuffed-coat bulge on right hip/torso
+  const bulge = new THREE.Mesh(
+    new THREE.SphereGeometry(0.145, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0x6b472b, roughness: 0.72 }),
+  );
+  bulge.scale.set(0.85, 1.0, 1.15);
+  bulge.position.set(0.22, 0.14, 0.08);
+  g.add(bulge);
+
+  // Subtle floating mini steam wisps rising from pocket!
+  const steamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff7dd,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 3; i++) {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.055 + i * 0.015, 7, 6), steamMat);
+    puff.position.set(0.22 + (i - 1) * 0.04, 0.34 + i * 0.16, 0.08);
+    puff.name = `steam_${i}`;
+    g.add(puff);
+  }
+  g.visible = false;
+  return g;
+}
+
+function createEvidenceClueVisual(
+  taskId: MpTaskId,
+  x: number,
+  z: number,
+  dirX: number,
+  dirZ: number,
+): {
+  group: THREE.Group;
+  footprintsGroup: THREE.Group;
+  beaconRing: THREE.Mesh;
+  badgeSprite: THREE.Sprite;
+} {
+  const group = new THREE.Group();
+  group.position.set(x, 0, z);
+
+  // 1. Task-specific floor mess / clue prop!
+  if (taskId === 'buffet') {
+    // Spilled satay peanut sauce puddle + messy dropped paper plates & skewers
+    const puddle = new THREE.Mesh(
+      new THREE.CircleGeometry(0.46, 14),
+      new THREE.MeshStandardMaterial({ color: 0x6e3a16, roughness: 0.35 }),
+    );
+    puddle.rotation.x = -Math.PI / 2;
+    puddle.position.y = 0.018;
+    group.add(puddle);
+
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.5 });
+    for (let i = 0; i < 2; i++) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.02, 12), plateMat);
+      plate.position.set(i === 0 ? -0.22 : 0.24, 0.03, i === 0 ? 0.15 : -0.12);
+      plate.rotation.z = i === 0 ? 0.12 : -0.18;
+      group.add(plate);
+    }
+  } else if (taskId === 'tupperware') {
+    // Dropped neon-green Tupperware lid + spilled rendang crumbs
+    const lid = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.035, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0x3ec47c, roughness: 0.4 }),
+    );
+    lid.position.set(0.14, 0.03, 0.08);
+    lid.rotation.y = 0.45;
+    group.add(lid);
+
+    const crumbMat = new THREE.MeshStandardMaterial({ color: 0x5c2b14, roughness: 0.7 });
+    for (let i = 0; i < 5; i++) {
+      const crumb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5), crumbMat);
+      crumb.position.set((i - 2) * 0.12, 0.03, Math.sin(i * 2.3) * 0.16);
+      group.add(crumb);
+    }
+  } else if (taskId === 'sabotage') {
+    // Sparking cut cable + glowing electric cyan/gold core!
+    const cable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.03, 0.85, 8),
+      new THREE.MeshStandardMaterial({ color: 0x22242a, roughness: 0.5 }),
+    );
+    cable.rotation.z = Math.PI / 2;
+    cable.rotation.y = 0.4;
+    cable.position.y = 0.04;
+    group.add(cable);
+
+    const spark = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.14, 0),
+      new THREE.MeshBasicMaterial({ color: 0x45f5ff }),
+    );
+    spark.position.set(0.18, 0.14, 0.05);
+    spark.name = 'clue_spark';
+    group.add(spark);
+  } else {
+    // Zuppa Soup: Spilled golden creamy soup puddle + flaky pastry shards!
+    const soup = new THREE.Mesh(
+      new THREE.CircleGeometry(0.52, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0xf4c84c,
+        emissive: 0x704808,
+        emissiveIntensity: 0.35,
+        roughness: 0.25,
+      }),
+    );
+    soup.rotation.x = -Math.PI / 2;
+    soup.position.y = 0.02;
+    group.add(soup);
+
+    const crustMat = new THREE.MeshStandardMaterial({ color: 0xc98332, roughness: 0.65 });
+    for (let i = 0; i < 4; i++) {
+      const shard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.1), crustMat);
+      shard.position.set(Math.cos(i * 1.6) * 0.28, 0.04, Math.sin(i * 1.6) * 0.25);
+      shard.rotation.y = i * 0.9;
+      group.add(shard);
+    }
+  }
+
+  // 2. Directional glowing footprints leading in the Penyusup's escape direction!
+  const footprintsGroup = new THREE.Group();
+  const angle = Math.atan2(dirX, dirZ);
+  footprintsGroup.rotation.y = angle;
+  const fpMat = new THREE.MeshBasicMaterial({
+    color: 0x3ef2ff,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 4; i++) {
+    const step = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.32), fpMat);
+    step.rotation.x = -Math.PI / 2;
+    step.position.set((i % 2 === 0 ? -0.14 : 0.14), 0.026, 0.72 + i * 0.62);
+    footprintsGroup.add(step);
+  }
+  // Directional arrow tip at end of footprint trail
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.36, 3), fpMat);
+  arrow.rotation.x = Math.PI / 2;
+  arrow.position.set(0, 0.04, 3.05);
+  footprintsGroup.add(arrow);
+  group.add(footprintsGroup);
+
+  // 3. Highlight beacon ring & floating "🔍 JEJAK!" badge (brightens dramatically during WO scan!)
+  const ringGeo = new THREE.RingGeometry(0.62, 0.84, 24);
+  ringGeo.rotateX(-Math.PI / 2);
+  const beaconRing = new THREE.Mesh(
+    ringGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0x38f2ff,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  beaconRing.position.y = 0.03;
+  group.add(beaconRing);
+
+  const badgeLabel =
+    taskId === 'buffet'
+      ? '🔍 SISA SATE'
+      : taskId === 'tupperware'
+        ? '🔍 TUTUP TUPPERWARE'
+        : taskId === 'sabotage'
+          ? '🔍 KABEL KORSLET'
+          : '🔍 TUMPAHAN ZUPPA';
+  const badgeSprite = createWarningBadgeSprite(badgeLabel, 'rgba(12, 46, 68, 0.92)', '#56f0ff');
+  badgeSprite.position.set(0, 1.35, 0);
+  badgeSprite.scale.set(1.38, 0.5, 1);
+  badgeSprite.visible = false;
+  group.add(badgeSprite);
+
+  return { group, footprintsGroup, beaconRing, badgeSprite };
+}
+
+function describeZoneDirection(x: number, z: number): string {
+  if (x <= -13.0) return 'Dapur Katering';
+  if (x >= 13.0) return 'VIP Lounge';
+  if (z >= 10.5) return 'Gerbang Janur / Parkiran';
+  if (x <= -8.0 && z >= -6.8 && z <= 2.5) return 'Meja Prasmanan';
+  if (z <= -11.0) return 'depan Pelaminan';
+  if (x >= 6.5 && z >= 3.5) return 'Panggung Organ Tunggal';
+  return 'Aula Utama';
+}
 
 function shortestAngleLerp(current: number, target: number, alpha: number): number {
   let diff = target - current;
@@ -443,6 +692,14 @@ export class MultiplayerMatchController {
   private woDangerIntensity = 0;
   private localEscaped = false;
   private localMimicMode = false;
+  private localSeatedChair: WeddingChairSpot | null = null;
+  private localCarriedLoot: ItemType = 'none';
+  private localLootPocketed = false;
+  private localPocketBulgeMesh: THREE.Group | null = null;
+  private localDetectiveCooldown = 0;
+  private localQuickChatCooldown = 0;
+  private fuseSabotageCooldown = 0;
+  private organSabotageCooldown = 0;
   private localStunTimer = 0;
   private localWhistleCooldown = 0;
   private localRig: CharacterRig | null = null;
@@ -467,9 +724,12 @@ export class MultiplayerMatchController {
   private mcEventRemaining = 0;
   private nextMcCooldown = 35;
 
-  // Entities
+  // Entities & Living Wedding Systems
+  private readonly npcDirector = new LivingWeddingNpcDirector();
   private readonly mpNpcs: MpNpcAgent[] = [];
   private readonly remotePlayers = new Map<string, MpRemotePlayer>();
+  private readonly evidenceClues: MpEvidenceClue[] = [];
+  private readonly scanRings: Array<{ mesh: THREE.Mesh; age: number; maxAge: number }> = [];
   private readonly posSatpam: { group: THREE.Group; barsMat: THREE.MeshBasicMaterial; ringMesh: THREE.Mesh };
   private readonly objectiveBeacons: MpObjectiveBeacon[];
 
@@ -530,6 +790,10 @@ export class MultiplayerMatchController {
       whistleCharges: 3,
       maxWhistleCharges: 3,
       isMimicMode: false,
+      isSeated: false,
+      carriedLoot: 'none',
+      isLootPocketed: false,
+      detectiveCooldown: 0,
       isCaught: false,
       isCatchGrace: false,
       catchGraceRemaining: 0,
@@ -540,6 +804,8 @@ export class MultiplayerMatchController {
       alivePenyusupCount: 1,
       totalPenyusupCount: 1,
       mcEvent: null,
+      isBlackoutActive: false,
+      isDiscoActive: false,
       isOfflinePractice: false,
     };
   }
@@ -586,6 +852,236 @@ export class MultiplayerMatchController {
 
   public isLocalMimicMode(): boolean {
     return this.localMimicMode && this.localRole === 'penyusup';
+  }
+
+  public isLocalSeated(): boolean {
+    return this.localSeatedChair !== null;
+  }
+
+  public getLocalCarriedLoot(): ItemType {
+    return this.localCarriedLoot;
+  }
+
+  public isLocalLootPocketed(): boolean {
+    return this.localLootPocketed && this.localCarriedLoot !== 'none';
+  }
+
+  public getDetectiveCooldown(): number {
+    return this.localDetectiveCooldown;
+  }
+
+  public canSabotageFuse(): boolean {
+    return this.fuseSabotageCooldown <= 0.1;
+  }
+
+  public canSabotageOrgan(): boolean {
+    return this.organSabotageCooldown <= 0.1;
+  }
+
+  public findNearestEmptyChair(x: number, z: number): WeddingChairSpot | null {
+    return this.npcDirector.findNearestEmptyChair(x, z, 1.65, this.sync.getLocalPlayerId());
+  }
+
+  /**
+   * Penyusup sits cleanly on an empty wedding chair (100% matching seated NPCs!) or stands up.
+   */
+  public tryToggleSitChair(playerPos: THREE.Vector3): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) {
+      return false;
+    }
+    if (this.localSeatedChair) {
+      this.standUpFromChair(true);
+      return true;
+    }
+    const chair = this.findNearestEmptyChair(playerPos.x, playerPos.z);
+    if (!chair) return false;
+
+    const localId = this.sync.getLocalPlayerId();
+    if (!this.npcDirector.occupyChair(chair.id, localId)) return false;
+
+    this.localSeatedChair = chair;
+    this.sound.playUiClick();
+    this.callbacks.onLocalTeleport(chair.seatX, chair.seatZ, chair.faceRotY);
+    this.callbacks.onToast('🪑 Duduk santai di kursi tamu! Tekan [E] atau bergerak untuk berdiri.', 'good');
+    return true;
+  }
+
+  public standUpFromChair(playSfx = false): void {
+    const ch = this.localSeatedChair;
+    if (!ch) return;
+    this.localSeatedChair = null;
+    this.npcDirector.releaseChairByOccupant(this.sync.getLocalPlayerId());
+    this.callbacks.onLocalTeleport(ch.approachX, ch.approachZ, ch.faceRotY);
+    if (playSfx) this.sound.playUiClick();
+  }
+
+  /**
+   * Penyusup toggles hiding carried loot (Tupperware / Zuppa / Buffet) in their pocket (Key F / Pocket button):
+   * - Hidden: empty hands (safe from quick glance), slower movement, subtle coat bulge + faint steam!
+   * - Open: full sprint speed, visibly carried in hand!
+   */
+  public togglePocketLoot(): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) {
+      return false;
+    }
+    if (this.localCarriedLoot === 'none') {
+      this.sound.playUiClick();
+      this.callbacks.onToast('🎒 Kantong masih kosong — ambil Tupperware / Zuppa / Prasmanan dulu!');
+      return false;
+    }
+    this.localLootPocketed = !this.localLootPocketed;
+    this.syncLocalVisibleHeldProp();
+    this.sound.playHideSlip(this.localLootPocketed);
+    this.callbacks.onToast(
+      this.localLootPocketed
+        ? '🎒 Barang disembunyikan di saku! (Jalan melambat, hati-hati uap/benjolan!)'
+        : '📦 Barang dikeluarkan ke tangan! (Bisa lari penuh, tapi terlihat jelas!)',
+      this.localLootPocketed ? 'good' : 'default',
+    );
+    return this.localLootPocketed;
+  }
+
+  /**
+   * Broadcasts one of the 4 comedy quick-chat bubbles above the player's head to all clients!
+   */
+  public triggerQuickChat(msgIdx: number): boolean {
+    if (!this.active || this.matchEnded) return false;
+    if (msgIdx < 0 || msgIdx >= MP_QUICK_CHAT_LINES.length) return false;
+    if (this.localQuickChatCooldown > 0.05) return false;
+
+    this.localQuickChatCooldown = 2.5;
+    const text = MP_QUICK_CHAT_LINES[msgIdx];
+    this.sound.playUiClick();
+    if (this.localRig) {
+      this.emotes.spawnBubble(`💬 ${text}`, 'cream', this.localRig.root, 3.0);
+    }
+    if (!this.offlinePractice) {
+      this.sync.broadcastQuickChat({
+        playerId: this.sync.getLocalPlayerId(),
+        msgIdx,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Staff WO Detective Ability ("🔍 Tanya Saksi" — Key Q / Button, 12s CD):
+   * - Scans within 10m: reveals glowing footprints & Evidence Clue Props
+   * - Makes the nearest AI NPC shout a hilarious directional witness bubble!
+   */
+  public triggerWoDetectiveScan(localPos: THREE.Vector3): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'wo') return false;
+    if (this.localStunTimer > 0.05) {
+      this.callbacks.onToast(`😵 Masih pusing salah tangkap (${Math.ceil(this.localStunTimer)}d)!`);
+      return false;
+    }
+    if (this.localDetectiveCooldown > 0.05) {
+      this.sound.playUiClick();
+      this.callbacks.onToast(`🔍 Tanya Saksi siap dalam ${Math.ceil(this.localDetectiveCooldown)} detik!`);
+      return false;
+    }
+
+    this.localDetectiveCooldown = 12.0;
+    this.sound.playDetectiveScan();
+    this.spawnDetectiveScanRing(localPos.x, localPos.z);
+
+    // 1. Highlight all Evidence Clues & directional footprints within 10m!
+    let revealedClues = 0;
+    let nearestClue: MpEvidenceClue | null = null;
+    let nearestClueDist = Infinity;
+    for (const clue of this.evidenceClues) {
+      const d = Math.hypot(clue.x - localPos.x, clue.z - localPos.z);
+      if (d <= 10.5) {
+        clue.highlightTimer = 8.5;
+        revealedClues++;
+      }
+      if (d < nearestClueDist) {
+        nearestClueDist = d;
+        nearestClue = clue;
+      }
+    }
+
+    // 2. Find nearest AI NPC witness within 10m (fallback up to 14m)
+    let witnessNpc: MpNpcAgent | null = null;
+    let bestNpcDist = 14.0;
+    for (const npc of this.mpNpcs) {
+      const d = Math.hypot(
+        npc.rig.root.position.x - localPos.x,
+        npc.rig.root.position.z - localPos.z,
+      );
+      if (d < bestNpcDist) {
+        bestNpcDist = d;
+        witnessNpc = npc;
+      }
+    }
+
+    // 3. Build an accurate, hilarious Indonesian directional witness callout!
+    let witnessText = 'Wah aman kok Pak, cuma pada sibuk makan sate!';
+    // Check if an uncaught Penyusup is currently nearby (<= 10m)
+    let nearestPenyusup: MpRemotePlayer | null = null;
+    let nearestPenyusupDist = 10.0;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role !== 'penyusup' || rp.isCaught || rp.escaped) continue;
+      const d = Math.hypot(rp.rig.root.position.x - localPos.x, rp.rig.root.position.z - localPos.z);
+      if (d < nearestPenyusupDist) {
+        nearestPenyusupDist = d;
+        nearestPenyusup = rp;
+      }
+    }
+
+    if (nearestClue && nearestClueDist <= 13.0) {
+      const escapeZone = describeZoneDirection(
+        nearestClue.x + nearestClue.dirX * 5.0,
+        nearestClue.z + nearestClue.dirZ * 5.0,
+      );
+      if (nearestClue.taskId === 'buffet') {
+        witnessText = `Meja Prasmanan diacak-acak! Tadi dia lari ke arah ${escapeZone}!`;
+      } else if (nearestClue.taskId === 'tupperware') {
+        witnessText = `Tadi ada yang bungkus Tupperware, buru-buru ke arah ${escapeZone}!`;
+      } else if (nearestClue.taskId === 'sabotage') {
+        witnessText = `Barusan ada yang ngoprek kabel lalu kabur ke arah ${escapeZone}!`;
+      } else {
+        witnessText = `ZUPPA EMAS HILANG! Pelakunya lari ke arah ${escapeZone}!`;
+      }
+    } else if (nearestPenyusup) {
+      const pZone = describeZoneDirection(
+        nearestPenyusup.rig.root.position.x,
+        nearestPenyusup.rig.root.position.z,
+      );
+      witnessText =
+        nearestPenyusupDist <= 5.5
+          ? 'Hati-hati Pak, tamu di sekitar sini kok keringetan banget?!'
+          : `Tadi ada yang gelagatnya aneh di arah ${pZone}!`;
+    } else if (nearestClue) {
+      const clueZone = describeZoneDirection(nearestClue.x, nearestClue.z);
+      witnessText = `Kayaknya tadi ribut-ribut di arah ${clueZone} deh Pak!`;
+    }
+
+    if (witnessNpc) {
+      // Turn witness toward the WO briefly
+      const dx = localPos.x - witnessNpc.rig.root.position.x;
+      const dz = localPos.z - witnessNpc.rig.root.position.z;
+      witnessNpc.rig.root.rotation.y = Math.atan2(dx, dz);
+      this.emotes.spawnBubble(`🗣️ "${witnessText}"`, 'good', witnessNpc.rig.root, 4.5);
+    }
+
+    this.callbacks.onToast(
+      revealedClues > 0
+        ? `🔍 ${revealedClues} Jejak Bukti terungkap! Saksi: "${witnessText}"`
+        : `🔍 Saksi: "${witnessText}"`,
+      revealedClues > 0 ? 'good' : 'default',
+    );
+
+    if (!this.offlinePractice) {
+      this.sync.broadcastDetectiveScan({
+        woId: this.sync.getLocalPlayerId(),
+        x: localPos.x,
+        z: localPos.z,
+        witnessNpcIdx: witnessNpc?.index,
+        witnessText,
+      });
+    }
+    return true;
   }
 
   public areAllTasksCompleted(): boolean {
@@ -647,6 +1143,10 @@ export class MultiplayerMatchController {
     this.hudScratch.whistleCharges = this.whistleCharges;
     this.hudScratch.maxWhistleCharges = this.maxWhistleCharges;
     this.hudScratch.isMimicMode = this.localMimicMode;
+    this.hudScratch.isSeated = this.localSeatedChair !== null;
+    this.hudScratch.carriedLoot = this.localCarriedLoot;
+    this.hudScratch.isLootPocketed = this.isLocalLootPocketed();
+    this.hudScratch.detectiveCooldown = this.localDetectiveCooldown;
     this.hudScratch.isCaught = this.localIsCaught;
     this.hudScratch.isCatchGrace = this.localCatchGraceTimer > 0.05;
     this.hudScratch.catchGraceRemaining = this.localCatchGraceTimer;
@@ -657,6 +1157,8 @@ export class MultiplayerMatchController {
     this.hudScratch.alivePenyusupCount = Math.max(0, totalPenyusup - jailed);
     this.hudScratch.totalPenyusupCount = totalPenyusup;
     this.hudScratch.mcEvent = this.mcEvent;
+    this.hudScratch.isBlackoutActive = this.isBlackoutActive();
+    this.hudScratch.isDiscoActive = this.isRemixActive();
     this.hudScratch.isOfflinePractice = this.offlinePractice;
     return this.hudScratch;
   }
@@ -804,17 +1306,28 @@ export class MultiplayerMatchController {
   }
 
   public equipLocalHeldItem(itemType: ItemType): void {
-    if (!this.localRig || this.localHeldItem === itemType) return;
-    if (this.localHeldMesh) {
-      this.localRig.heldItemSocket.remove(this.localHeldMesh);
-      this.localHeldMesh = null;
+    this.localCarriedLoot = itemType;
+    this.localLootPocketed = false;
+    this.syncLocalVisibleHeldProp();
+  }
+
+  private syncLocalVisibleHeldProp(): void {
+    const visibleItem: ItemType = this.localLootPocketed ? 'none' : this.localCarriedLoot;
+    if (this.localRig && this.localHeldItem !== visibleItem) {
+      if (this.localHeldMesh) {
+        this.localRig.heldItemSocket.remove(this.localHeldMesh);
+        this.localHeldMesh = null;
+      }
+      const prop = this.createHeldPropMesh(visibleItem);
+      if (prop) {
+        this.localRig.heldItemSocket.add(prop);
+        this.localHeldMesh = prop;
+      }
+      this.localHeldItem = visibleItem;
     }
-    const prop = this.createHeldPropMesh(itemType);
-    if (prop) {
-      this.localRig.heldItemSocket.add(prop);
-      this.localHeldMesh = prop;
+    if (this.localPocketBulgeMesh) {
+      this.localPocketBulgeMesh.visible = this.isLocalLootPocketed();
     }
-    this.localHeldItem = itemType;
   }
 
   public getLocalHeldItem(): ItemType {
@@ -840,6 +1353,24 @@ export class MultiplayerMatchController {
     }
     if (this.localWhistleCooldown > 0) {
       this.localWhistleCooldown = Math.max(0, this.localWhistleCooldown - dt);
+    }
+    if (this.localDetectiveCooldown > 0) {
+      this.localDetectiveCooldown = Math.max(0, this.localDetectiveCooldown - dt);
+    }
+    if (this.localQuickChatCooldown > 0) {
+      this.localQuickChatCooldown = Math.max(0, this.localQuickChatCooldown - dt);
+    }
+    if (this.fuseSabotageCooldown > 0) {
+      this.fuseSabotageCooldown = Math.max(0, this.fuseSabotageCooldown - dt);
+    }
+    if (this.organSabotageCooldown > 0) {
+      this.organSabotageCooldown = Math.max(0, this.organSabotageCooldown - dt);
+    }
+    // Tick Evidence Clue Props (25s lifetime, 1.5s escape direction sampling, WO scan highlight!) & Scan Rings
+    this.updateEvidenceCluesAndRings(dt, elapsed, localPos);
+    // Animate subtle pocket steam if local player has hidden loot in pocket
+    if (this.localPocketBulgeMesh && this.localPocketBulgeMesh.visible) {
+      this.animatePocketSteam(this.localPocketBulgeMesh, elapsed);
     }
     // 2.0s Catch Grace Feedback before smoothly moving caught Penyusup to Pos Satpam cage!
     if (this.localCatchGraceTimer > 0) {
@@ -899,8 +1430,22 @@ export class MultiplayerMatchController {
     if (isAuthority) {
       this.updateHostSimulation(dt, elapsed, localPos);
     } else {
+      // Smoothly tick local chaos event timers on remote clients (synced authoritatively by 8 Hz snapshots too!)
+      if (this.blackoutRemaining > 0) {
+        this.blackoutRemaining = Math.max(0, this.blackoutRemaining - dt);
+        if (this.blackoutRemaining === 0) {
+          this.callbacks.onBlackoutStateChange(false);
+          this.sound.playPowerRestore();
+        }
+      }
+      if (this.remixRemaining > 0) {
+        this.remixRemaining = Math.max(0, this.remixRemaining - dt);
+        if (this.remixRemaining === 0) {
+          this.callbacks.onRemixStateChange(false);
+        }
+      }
       // Remote client: smooth 60 FPS entity interpolation for all 15 AI NPCs!
-      this.interpolateClientNpcs(dt);
+      this.interpolateClientNpcs(dt, elapsed);
     }
 
     // Smooth 60 FPS entity interpolation for all remote players
@@ -925,6 +1470,7 @@ export class MultiplayerMatchController {
         isMimic: this.localMimicMode,
         escaped: this.localEscaped,
         skin: this.localSkin,
+        pocketLoot: this.isLocalLootPocketed(),
       });
     }
   }
@@ -932,17 +1478,64 @@ export class MultiplayerMatchController {
   /**
    * Penyusup completes one of the 4 heist objectives (buffet, tupperware, sabotage, zuppa).
    */
-  public reportObjectiveCompleted(taskId: MpTaskId, kind?: 'fuse' | 'organ'): void {
+  public reportObjectiveCompleted(
+    taskId: MpTaskId,
+    kind?: 'fuse' | 'organ',
+    cluePos?: THREE.Vector3,
+    facingYaw?: number,
+  ): void {
     if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) return;
+
+    if (taskId === 'sabotage') {
+      if (kind === 'organ') {
+        if (this.organSabotageCooldown > 0.1) {
+          this.sound.playUiClick();
+          this.callbacks.onToast(
+            `🔊 Organ Tunggal cooldown ${Math.ceil(this.organSabotageCooldown)} detik!`,
+          );
+          return;
+        }
+        this.organSabotageCooldown = 28.0;
+      } else {
+        if (this.fuseSabotageCooldown > 0.1) {
+          this.sound.playUiClick();
+          this.callbacks.onToast(
+            `⚡ Panel Listrik cooldown ${Math.ceil(this.fuseSabotageCooldown)} detik!`,
+          );
+          return;
+        }
+        this.fuseSabotageCooldown = 28.0;
+      }
+    }
+
+    const px = cluePos ? cluePos.x : this.localRig?.root.position.x ?? 0;
+    const pz = cluePos ? cluePos.z : this.localRig?.root.position.z ?? 0;
+    const yaw = facingYaw ?? this.localRig?.root.rotation.y ?? 0;
 
     const pkt: MpObjectiveActionPacket = {
       taskId,
       playerId: this.sync.getLocalPlayerId(),
       kind,
+      x: Math.round(px * 100) / 100,
+      z: Math.round(pz * 100) / 100,
+      dirX: Math.round(Math.sin(yaw) * 100) / 100,
+      dirZ: Math.round(Math.cos(yaw) * 100) / 100,
     };
     this.applyObjectiveAction(pkt);
     if (!this.offlinePractice) {
       this.sync.broadcastObjectiveAction(pkt);
+    }
+
+    // Explicitly broadcast CHAOS_DISCO (15s) or CHAOS_BLACKOUT (12s) to all players!
+    if (taskId === 'sabotage') {
+      const chaosPkt: MpChaosEventPacket =
+        kind === 'organ'
+          ? { kind: 'CHAOS_DISCO', duration: 15, triggeredBy: this.sync.getLocalPlayerId() }
+          : { kind: 'CHAOS_BLACKOUT', duration: 12, triggeredBy: this.sync.getLocalPlayerId() };
+      this.applyChaosEvent(chaosPkt);
+      if (!this.offlinePractice) {
+        this.sync.broadcastChaosEvent(chaosPkt);
+      }
     }
   }
 
@@ -1118,6 +1711,10 @@ export class MultiplayerMatchController {
     rp.isCaught = pkt.isCaught;
     rp.isMimic = pkt.isMimic;
     rp.escaped = pkt.escaped;
+    rp.pocketLoot = Boolean(pkt.pocketLoot);
+    if (rp.pocketBulgeMesh) {
+      rp.pocketBulgeMesh.visible = rp.pocketLoot && !rp.isCaught;
+    }
 
     if (!rp.initialized) {
       rp.initialized = true;
@@ -1175,6 +1772,29 @@ export class MultiplayerMatchController {
   public handleIncomingObjective(pkt: MpObjectiveActionPacket): void {
     if (!this.active || this.matchEnded) return;
     this.applyObjectiveAction(pkt);
+  }
+
+  public handleIncomingChaosEvent(pkt: MpChaosEventPacket): void {
+    if (!this.active || this.matchEnded) return;
+    this.applyChaosEvent(pkt);
+  }
+
+  public handleIncomingQuickChat(pkt: MpQuickChatPacket): void {
+    if (!this.active) return;
+    const text = MP_QUICK_CHAT_LINES[pkt.msgIdx];
+    if (!text) return;
+    const rp = this.remotePlayers.get(pkt.playerId);
+    if (!rp) return;
+    this.emotes.spawnBubble(`💬 ${text}`, 'cream', rp.rig.root, 3.0);
+  }
+
+  public handleIncomingDetectiveScan(pkt: MpDetectiveScanPacket): void {
+    if (!this.active || this.matchEnded) return;
+    this.spawnDetectiveScanRing(pkt.x, pkt.z);
+    if (typeof pkt.witnessNpcIdx === 'number' && pkt.witnessText && this.mpNpcs[pkt.witnessNpcIdx]) {
+      const npc = this.mpNpcs[pkt.witnessNpcIdx];
+      this.emotes.spawnBubble(`🗣️ "${pkt.witnessText}"`, 'good', npc.rig.root, 4.2);
+    }
   }
 
   public handleIncomingWhistle(pkt: MpWhistleActionPacket): void {
@@ -1272,47 +1892,228 @@ export class MultiplayerMatchController {
       this.neighborsScratch.push({ id: n.id, x: n.rig.root.position.x, z: n.rig.root.position.z });
     }
 
-    // Simulate all 15 identical AI Guest NPCs!
+    // Simulate all 15 Living Wedding Guest NPCs (including 2 Kru Katering!)
     const photoActive = this.mcEvent === 'photo_session';
+    const discoActive = this.remixRemaining > 0.05;
+    const blackoutActive = this.blackoutRemaining > 0.05;
+
     for (let i = 0; i < this.mpNpcs.length; i++) {
       const npc = this.mpNpcs[i];
+      const brain = npc.brain;
       const pos = npc.rig.root.position;
+      pos.y = 0;
 
-      if (!photoActive && npc.waitTimer > 0) {
-        npc.waitTimer -= dt;
-        npc.animator.setState(npc.idleAnim);
-      } else {
-        const wp = npc.waypoints[npc.currentWp];
-        const targetX = photoActive ? -4.2 + (i % 5) * 2.1 : wp.x;
-        const targetZ = photoActive ? -11.5 - Math.floor(i / 5) * 1.1 : wp.z;
+      // 1. Angry wrong-whistle reaction: jump & wave angrily facing the WO!
+      if (brain.angryTimer > 0) {
+        brain.angryTimer = Math.max(0, brain.angryTimer - dt);
+        const dx = brain.reactLookX - pos.x;
+        const dz = brain.reactLookZ - pos.z;
+        npc.rig.root.rotation.y = shortestAngleLerp(
+          npc.rig.root.rotation.y,
+          Math.atan2(dx, dz),
+          1 - Math.exp(-12 * dt),
+        );
+        pos.y = Math.abs(Math.sin(elapsed * 14.0 + i)) * 0.24;
+        npc.animator.setState('panic');
+        npc.animator.update(dt);
+        continue;
+      }
+
+      // 2. Nearby NPCs staring & laughing at the WO's wrong whistle!
+      if (brain.laughTimer > 0) {
+        brain.laughTimer = Math.max(0, brain.laughTimer - dt);
+        const dx = brain.reactLookX - pos.x;
+        const dz = brain.reactLookZ - pos.z;
+        npc.rig.root.rotation.y = shortestAngleLerp(
+          npc.rig.root.rotation.y,
+          Math.atan2(dx, dz),
+          1 - Math.exp(-10 * dt),
+        );
+        npc.animator.setState(i % 2 === 0 ? 'nod' : 'pose');
+        npc.animator.update(dt);
+        continue;
+      }
+
+      // 3. CHAOS_DISCO: Force AI NPCs to rush toward the Red Carpet and dance wildly!
+      if (discoActive) {
+        if (brain.activity === 'SIT_CHAIR' && brain.phase === 'acting' && brain.chairId !== null) {
+          const ch = WEDDING_CHAIR_SPOTS[brain.chairId];
+          if (ch) {
+            pos.x = ch.approachX;
+            pos.z = ch.approachZ;
+          }
+          this.npcDirector.releaseNpcSlots(brain);
+          brain.phase = 'walking';
+        }
         const prevX = pos.x;
         const prevZ = pos.z;
-
         const st = npc.navigator.computeSteering(
           this.pathfinder,
           npc.id,
           pos.x,
           pos.z,
-          targetX,
-          targetZ,
-          npc.moveSpeed,
+          brain.discoTargetX,
+          brain.discoTargetZ,
+          npc.moveSpeed * 1.45,
+          dt,
+          this.neighborsScratch,
+          this.steerScratch,
+          0.9,
+        );
+        if (st === 'arrived' || Math.hypot(brain.discoTargetX - pos.x, brain.discoTargetZ - pos.z) < 1.2) {
+          npc.rig.root.rotation.y += Math.sin(elapsed * 4.0 + i) * dt * 1.4;
+          npc.animator.setState('dance');
+        } else {
+          const res = this.collision.resolveCircle(
+            pos.x + this.steerScratch.x * dt,
+            pos.z + this.steerScratch.z * dt,
+            0.36,
+            this.colScratch,
+          );
+          pos.x = res.x;
+          pos.z = res.z;
+          clampOutsidePelaminan(pos);
+          npc.rig.root.rotation.y = rotateNpcWithDeadzone(
+            npc.rig.root.rotation.y,
+            pos.x - prevX,
+            pos.z - prevZ,
+            dt,
+            9.0,
+          );
+          npc.animator.setState('dance');
+        }
+        npc.animator.update(dt);
+        continue;
+      }
+
+      // 4. CHAOS_BLACKOUT: Standing guests briefly panic in place (or stumble nervously)
+      if (blackoutActive && !(brain.activity === 'SIT_CHAIR' && brain.phase === 'acting')) {
+        npc.rig.root.rotation.y += Math.sin(elapsed * 5.2 + i * 1.7) * dt * 1.8;
+        npc.animator.setState('panic');
+        npc.animator.update(dt);
+        continue;
+      }
+
+      // 5. MC Sesi Foto Bareng: gather strictly IN FRONT OF (never on!) the Pelaminan!
+      if (photoActive && !brain.isKruKatering) {
+        if (brain.activity === 'SIT_CHAIR' && brain.phase === 'acting' && brain.chairId !== null) {
+          const ch = WEDDING_CHAIR_SPOTS[brain.chairId];
+          if (ch) {
+            pos.x = ch.approachX;
+            pos.z = ch.approachZ;
+          }
+          this.npcDirector.releaseNpcSlots(brain);
+          brain.phase = 'walking';
+        }
+        const photoX = -3.2 + (i % 5) * 1.6;
+        const photoZ = -11.4 - Math.floor(i / 5) * 0.9; // Strictly >= -13.2 (well in front of Pelaminan!)
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        const st = npc.navigator.computeSteering(
+          this.pathfinder,
+          npc.id,
+          pos.x,
+          pos.z,
+          photoX,
+          photoZ,
+          npc.moveSpeed * 1.15,
           dt,
           this.neighborsScratch,
           this.steerScratch,
           0.75,
         );
+        if (st === 'arrived') {
+          npc.rig.root.rotation.y = shortestAngleLerp(npc.rig.root.rotation.y, Math.PI, 1 - Math.exp(-8 * dt));
+          npc.animator.setState('pose');
+        } else {
+          const res = this.collision.resolveCircle(
+            pos.x + this.steerScratch.x * dt,
+            pos.z + this.steerScratch.z * dt,
+            0.36,
+            this.colScratch,
+          );
+          pos.x = res.x;
+          pos.z = res.z;
+          clampOutsidePelaminan(pos);
+          npc.rig.root.rotation.y = rotateNpcWithDeadzone(
+            npc.rig.root.rotation.y,
+            pos.x - prevX,
+            pos.z - prevZ,
+            dt,
+            8.0,
+          );
+          npc.animator.setState('walk');
+        }
+        npc.animator.update(dt);
+        continue;
+      }
+
+      // 6. Normal Living Wedding Behavior State Machine (QUEUE_BUFFET, SIT_CHAIR, MINGLING, PHOTO_POSE, KRU_KATERING)
+      if (brain.phase === 'acting') {
+        brain.actionTimer -= dt;
+        if (brain.activity === 'SIT_CHAIR' && brain.chairId !== null) {
+          const ch = WEDDING_CHAIR_SPOTS[brain.chairId];
+          if (ch) {
+            pos.x = THREE.MathUtils.lerp(pos.x, ch.seatX, 1 - Math.exp(-10 * dt));
+            pos.z = THREE.MathUtils.lerp(pos.z, ch.seatZ, 1 - Math.exp(-10 * dt));
+          }
+          npc.rig.root.rotation.y = shortestAngleLerp(
+            npc.rig.root.rotation.y,
+            brain.faceRotY,
+            1 - Math.exp(-9 * dt),
+          );
+          npc.animator.setState('sit');
+        } else {
+          npc.rig.root.rotation.y = shortestAngleLerp(
+            npc.rig.root.rotation.y,
+            brain.faceRotY,
+            1 - Math.exp(-7 * dt),
+          );
+          npc.animator.setState(brain.actionAnim);
+        }
+
+        if (brain.actionTimer <= 0) {
+          // If standing up from a wedding chair, step cleanly back into the open aisle first!
+          if (brain.activity === 'SIT_CHAIR' && brain.chairId !== null) {
+            const ch = WEDDING_CHAIR_SPOTS[brain.chairId];
+            if (ch) {
+              pos.x = ch.approachX;
+              pos.z = ch.approachZ;
+            }
+          }
+          this.npcDirector.pickNextActivity(brain);
+          npc.navigator.reset();
+        }
+      } else {
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        const st = npc.navigator.computeSteering(
+          this.pathfinder,
+          npc.id,
+          pos.x,
+          pos.z,
+          brain.targetX,
+          brain.targetZ,
+          npc.moveSpeed,
+          dt,
+          this.neighborsScratch,
+          this.steerScratch,
+          0.65,
+        );
 
         if (st === 'arrived') {
-          if (photoActive) {
-            npc.animator.setState('pose');
+          brain.phase = 'acting';
+          if (brain.activity === 'SIT_CHAIR' && brain.chairId !== null) {
+            const ch = WEDDING_CHAIR_SPOTS[brain.chairId];
+            if (ch) {
+              pos.x = ch.seatX;
+              pos.z = ch.seatZ;
+            }
+            npc.animator.setState('sit');
           } else {
-            npc.currentWp = (npc.currentWp + 1) % npc.waypoints.length;
-            npc.waitTimer = 1.8 + ((i * 1.13 + elapsed) % 2.6);
-            npc.idleAnim = NPC_IDLE_ANIMS[(i + npc.currentWp) % NPC_IDLE_ANIMS.length];
-            npc.animator.setState(npc.idleAnim);
+            npc.animator.setState(brain.actionAnim);
           }
         } else if (st === 'stuck') {
-          npc.currentWp = (npc.currentWp + 1) % npc.waypoints.length;
           if (this.collision.getNearestWallNormal(pos.x, pos.z, this.wallNormScratch)) {
             const nudged = this.collision.resolveCircle(
               pos.x + this.wallNormScratch.x * 0.35,
@@ -1322,8 +2123,10 @@ export class MultiplayerMatchController {
             );
             pos.x = nudged.x;
             pos.z = nudged.z;
+            clampOutsidePelaminan(pos);
           }
-          npc.waitTimer = 0.2;
+          this.npcDirector.pickNextActivity(brain);
+          npc.navigator.reset();
           npc.animator.setState('idle');
         } else {
           const res = this.collision.resolveCircle(
@@ -1334,6 +2137,7 @@ export class MultiplayerMatchController {
           );
           pos.x = res.x;
           pos.z = res.z;
+          clampOutsidePelaminan(pos);
           npc.rig.root.rotation.y = rotateNpcWithDeadzone(
             npc.rig.root.rotation.y,
             pos.x - prevX,
@@ -1377,13 +2181,19 @@ export class MultiplayerMatchController {
   /**
    * 60 FPS Entity Interpolation on remote clients for all 15 AI Guest NPCs!
    */
-  private interpolateClientNpcs(dt: number): void {
+  private interpolateClientNpcs(dt: number, elapsed: number): void {
     const alpha = 1 - Math.exp(-11.5 * dt);
     for (let i = 0; i < this.mpNpcs.length; i++) {
       const npc = this.mpNpcs[i];
       const pos = npc.rig.root.position;
       pos.x = THREE.MathUtils.lerp(pos.x, npc.targetX, alpha);
       pos.z = THREE.MathUtils.lerp(pos.z, npc.targetZ, alpha);
+      if (npc.brain.angryTimer > 0) {
+        npc.brain.angryTimer = Math.max(0, npc.brain.angryTimer - dt);
+        pos.y = Math.abs(Math.sin(elapsed * 14.0 + i)) * 0.24;
+      } else {
+        pos.y = 0;
+      }
       npc.rig.root.rotation.y = shortestAngleLerp(npc.rig.root.rotation.y, npc.targetRotY, alpha);
       npc.animator.setState(npc.targetAnim);
       npc.animator.update(dt);
@@ -1415,6 +2225,194 @@ export class MultiplayerMatchController {
         rp.allyMarker.position.y = 1.68 + Math.sin(elapsed * 4.0) * 0.06;
         rp.allyMarker.rotation.y = elapsed * 2.0;
       }
+
+      // Remote Staff WO 3D SpotLight Flashlight + Beam during CHAOS_BLACKOUT!
+      const showFl = rp.role === 'wo' && this.isBlackoutActive();
+      if (rp.woFlashlight) {
+        rp.woFlashlight.visible = showFl;
+      }
+      if (rp.woFlashlightBeam) {
+        rp.woFlashlightBeam.visible = showFl;
+      }
+
+      // Remote Penyusup subtle pocket steam wisps when loot is hidden in pocket!
+      if (rp.pocketBulgeMesh && rp.pocketBulgeMesh.visible) {
+        this.animatePocketSteam(rp.pocketBulgeMesh, elapsed);
+      }
+    }
+  }
+
+  private applyChaosEvent(pkt: MpChaosEventPacket): void {
+    if (pkt.kind === 'CHAOS_DISCO') {
+      this.remixRemaining = Math.max(this.remixRemaining, pkt.duration || 15.0);
+      this.callbacks.onRemixStateChange(true);
+      this.sound.playComicSfx('dangdut');
+      this.callbacks.onCameraShake(0.22, 0.32);
+      this.callbacks.onToast(
+        '🪩 DANGDUT DISCO FEVER (15d)! Semua tamu menyerbu karpet merah & joget heboh!',
+        'twist',
+      );
+      // Pop festive party bubbles on several AI NPCs!
+      for (let i = 0; i < this.mpNpcs.length; i += 3) {
+        const npc = this.mpNpcs[i];
+        const line = DISCO_PARTY_BUBBLES[(i + Math.floor(this.elapsedSeconds)) % DISCO_PARTY_BUBBLES.length];
+        this.emotes.spawnBubble(line, 'good', npc.rig.root, 3.6);
+      }
+    } else if (pkt.kind === 'CHAOS_BLACKOUT') {
+      this.blackoutRemaining = Math.max(this.blackoutRemaining, pkt.duration || 12.0);
+      this.callbacks.onBlackoutStateChange(true);
+      this.sound.playPowerDown();
+      this.callbacks.onCameraShake(0.24, 0.36);
+      this.callbacks.onToast(
+        '⚡ MATI LAMPU TOTAL (12d)! Senter Staff WO menyala — tamu panik gelap-gelapan!',
+        'twist',
+      );
+      // Trigger panicking Indonesian NPC bubbles across the hall!
+      for (let i = 0; i < this.mpNpcs.length; i += 2) {
+        const npc = this.mpNpcs[i];
+        const line = BLACKOUT_PANIC_BUBBLES[i % BLACKOUT_PANIC_BUBBLES.length];
+        this.emotes.spawnBubble(line, 'alert', npc.rig.root, 3.6);
+      }
+    }
+  }
+
+  private spawnEvidenceClue(
+    taskId: MpTaskId,
+    playerId: string,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+  ): void {
+    const len = Math.hypot(dirX, dirZ);
+    const nx = len > 0.05 ? dirX / len : 0;
+    const nz = len > 0.05 ? dirZ / len : 1;
+    const vis = createEvidenceClueVisual(taskId, x, z, nx, nz);
+    this.scene.add(vis.group);
+    this.evidenceClues.push({
+      id: `clue_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      taskId,
+      playerId,
+      x,
+      z,
+      dirX: nx,
+      dirZ: nz,
+      age: 0,
+      maxAge: 25.0,
+      directionSampled: false,
+      highlightTimer: 0,
+      group: vis.group,
+      footprintsGroup: vis.footprintsGroup,
+      beaconRing: vis.beaconRing,
+      badgeSprite: vis.badgeSprite,
+    });
+  }
+
+  private spawnDetectiveScanRing(x: number, z: number): void {
+    const geo = new THREE.RingGeometry(0.45, 0.72, 36);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38f2ff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, 0.06, z);
+    this.scene.add(mesh);
+    this.scanRings.push({ mesh, age: 0, maxAge: 0.95 });
+  }
+
+  private updateEvidenceCluesAndRings(dt: number, elapsed: number, localPos: THREE.Vector3): void {
+    const localId = this.sync.getLocalPlayerId();
+    for (let i = this.evidenceClues.length - 1; i >= 0; i--) {
+      const c = this.evidenceClues[i];
+      c.age += dt;
+      if (c.age >= c.maxAge) {
+        this.scene.remove(c.group);
+        this.evidenceClues.splice(i, 1);
+        continue;
+      }
+
+      // 1.5s after task completion, sample the ACTUAL direction the Penyusup ran!
+      if (!c.directionSampled && c.age >= 1.5) {
+        c.directionSampled = true;
+        let px: number | null = null;
+        let pz: number | null = null;
+        if (c.playerId === localId) {
+          px = localPos.x;
+          pz = localPos.z;
+        } else {
+          const rp = this.remotePlayers.get(c.playerId);
+          if (rp) {
+            px = rp.rig.root.position.x;
+            pz = rp.rig.root.position.z;
+          }
+        }
+        if (px !== null && pz !== null) {
+          const dx = px - c.x;
+          const dz = pz - c.z;
+          const len = Math.hypot(dx, dz);
+          if (len > 0.6) {
+            c.dirX = dx / len;
+            c.dirZ = dz / len;
+            c.footprintsGroup.rotation.y = Math.atan2(c.dirX, c.dirZ);
+          }
+        }
+      }
+
+      if (c.highlightTimer > 0) {
+        c.highlightTimer = Math.max(0, c.highlightTimer - dt);
+      }
+
+      const highlighted = c.highlightTimer > 0.05;
+      c.badgeSprite.visible = highlighted && this.localRole === 'wo';
+      const ringMat = c.beaconRing.material as THREE.MeshBasicMaterial;
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 7.0 + i);
+      ringMat.opacity = highlighted ? 0.55 + pulse * 0.4 : 0.16;
+      c.beaconRing.scale.setScalar(highlighted ? 1.15 + pulse * 0.2 : 0.9);
+
+      c.footprintsGroup.children.forEach((child) => {
+        const m = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        if (m) {
+          m.opacity = highlighted ? 0.65 + pulse * 0.35 : this.localRole === 'wo' ? 0.14 : 0.08;
+        }
+      });
+
+      const spark = c.group.getObjectByName('clue_spark');
+      if (spark) {
+        spark.rotation.y = elapsed * 6.0;
+        spark.scale.setScalar(0.8 + pulse * 0.45);
+      }
+    }
+
+    for (let i = this.scanRings.length - 1; i >= 0; i--) {
+      const sr = this.scanRings[i];
+      sr.age += dt;
+      if (sr.age >= sr.maxAge) {
+        this.scene.remove(sr.mesh);
+        sr.mesh.geometry.dispose();
+        (sr.mesh.material as THREE.Material).dispose();
+        this.scanRings.splice(i, 1);
+        continue;
+      }
+      const p = sr.age / sr.maxAge;
+      const radiusScale = 1 + p * 14.5; // Expands smoothly out to ~10m!
+      sr.mesh.scale.setScalar(radiusScale);
+      (sr.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.78;
+    }
+  }
+
+  private animatePocketSteam(bulgeGroup: THREE.Group, elapsed: number): void {
+    for (let i = 0; i < 3; i++) {
+      const puff = bulgeGroup.getObjectByName(`steam_${i}`);
+      if (!puff) continue;
+      const phase = (elapsed * 0.9 + i * 0.33) % 1.0;
+      puff.position.y = 0.28 + phase * 0.58;
+      puff.position.x = 0.22 + Math.sin(elapsed * 3.0 + i * 2.1) * 0.06;
+      const s = 0.7 + phase * 0.8;
+      puff.scale.setScalar(s);
     }
   }
 
@@ -1430,25 +2428,29 @@ export class MultiplayerMatchController {
       }
     }
 
-    if (pkt.taskId === 'sabotage') {
-      if (pkt.kind === 'organ') {
-        this.remixRemaining = 14.0;
-        this.callbacks.onRemixStateChange(true);
-        this.sound.playComicSfx('dangdut');
-        this.callbacks.onToast('🔊 SABOTASE! Organ Tunggal Meledak Koplo Remix!', 'twist');
-      } else {
-        this.blackoutRemaining = 12.0;
-        this.callbacks.onBlackoutStateChange(true);
-        this.sound.playPowerDown();
-        this.callbacks.onToast('⚡ SABOTASE! Panel Listrik Dimatikan (Blackout 12d)!', 'twist');
-      }
-    } else if (!wasDone) {
-      this.sound.playBuffPositive();
+    // Spawn visible 25-second Evidence Clue Prop + escape direction footprints on the floor!
+    const fallbackCoords: Record<MpTaskId, { x: number; z: number }> = {
+      buffet: { x: -10.2, z: -1.8 },
+      tupperware: { x: -23.5, z: -4.5 },
+      sabotage: pkt.kind === 'organ' ? { x: 9.2, z: 6.2 } : { x: -14.2, z: -1.8 },
+      zuppa: { x: 21.4, z: -10.6 },
+    };
+    const cx = typeof pkt.x === 'number' ? pkt.x : fallbackCoords[pkt.taskId].x;
+    const cz = typeof pkt.z === 'number' ? pkt.z : fallbackCoords[pkt.taskId].z;
+    this.spawnEvidenceClue(pkt.taskId, pkt.playerId, cx, cz, pkt.dirX ?? 0, pkt.dirZ ?? 1);
+
+    // Pop crisp golden confetti + rising celebratory chime whenever a task is newly completed!
+    if (!wasDone) {
+      this.vfx.spawnConfettiBurst(new THREE.Vector3(cx, 0, cz), 26);
+      this.sound.playTaskCompleteChime();
+    }
+
+    if (pkt.taskId !== 'sabotage' && !wasDone) {
       const labels: Record<MpTaskId, string> = {
-        buffet: '🍢 Misi Prasmanan Selesai!',
-        tupperware: '🥡 Tupperware Emak Terbungkus!',
+        buffet: '🍢 Misi Prasmanan Selesai! (Jejak bumbu tertinggal 25d)',
+        tupperware: '🥡 Tupperware Emak Terbungkus! Tekan [F] untuk sembunyikan di saku!',
         sabotage: '⚡ Sabotase Sukses!',
-        zuppa: '🍲 Zuppa Soup Emas Dicuri!',
+        zuppa: '🍲 Zuppa Soup Emas Dicuri! Tekan [F] untuk sembunyikan di saku!',
       };
       this.callbacks.onToast(labels[pkt.taskId], 'good');
     }
@@ -1468,22 +2470,28 @@ export class MultiplayerMatchController {
 
     if (pkt.hitKind === 'player') {
       this.sound.playWhistleBlast();
+      this.sound.playCrowdGasp();
       const woStat = this.statsMap.get(pkt.woId);
       if (woStat) woStat.catchesMade += 1;
       const victimStat = this.statsMap.get(pkt.targetId);
       if (victimStat) victimStat.timesCaught += 1;
 
+      if (pkt.woId === localId || pkt.targetId === localId) {
+        // Dramatic 0.4s impact hit-stop + camera punch zoom!
+        this.callbacks.onCatchImpact(0.4);
+      }
+
       if (pkt.targetId === localId && !this.localIsCaught) {
-        // 2-second dramatic "TERTANGKAP WO!" feedback before moving into Pos Satpam cage!
+        // 2-second dramatic "TERCYDUK!!" feedback before moving into Pos Satpam cage!
         this.localIsCaught = true;
         this.localCatchGraceTimer = 2.0;
         this.localMimicMode = false;
         this.callbacks.onCameraShake(0.32, 0.5);
         if (this.localRig) {
-          this.vfx.spawnComicPopup('🚨 TERTANGKAP WO!', 'alert', this.localRig.root.position);
+          this.vfx.spawnComicPopup('🚨 TERCYDUK!!', 'alert', this.localRig.root.position);
         }
         this.callbacks.onToast(
-          '🚨 TERTANGKAP WO! Digelandang ke Pos Satpam...',
+          '🚨 TERCYDUK!! Digelandang Staff WO ke Pos Satpam...',
           'twist',
         );
       } else {
@@ -1491,17 +2499,18 @@ export class MultiplayerMatchController {
         if (rp) {
           rp.isCaught = true;
           rp.catchGraceTimer = 2.0;
-          this.emotes.spawnBubble('🚨 TERTANGKAP WO!', 'alert', rp.rig.root, 2.5);
+          this.vfx.spawnComicPopup('🚨 TERCYDUK!!', 'alert', rp.rig.root.position);
+          this.emotes.spawnBubble('😱 TERCYDUK!!', 'alert', rp.rig.root, 2.6);
         }
         const victimName = this.assignments[pkt.targetId]?.nickname ?? 'Penyusup';
-        this.callbacks.onToast(`🚨 TERTANGKAP WO! ${victimName} digelandang ke Pos Satpam!`, 'good');
+        this.callbacks.onToast(`🚨 TERCYDUK!! ${victimName} digelandang ke Pos Satpam!`, 'good');
       }
 
       if (isAuthority) {
         this.checkAllPenyusupJailed();
       }
     } else if (pkt.hitKind === 'npc') {
-      // Innocent AI NPC got whistled -> Lose 1 charge + 3s "MAAF SALAH ORANG!" stun!
+      // Innocent AI NPC got whistled -> Lose 1 charge + 3s stun + pushback recoil + angry NPC + laughing crowd!
       this.sound.playBuffPenalty();
       const woStat = this.statsMap.get(pkt.woId);
       if (woStat) woStat.wrongWhistles += 1;
@@ -1512,18 +2521,53 @@ export class MultiplayerMatchController {
         this.whistleCharges = Math.max(0, this.whistleCharges - 1);
       }
 
+      let hitNpcPos: THREE.Vector3 | null = null;
       if (typeof pkt.npcIdx === 'number' && this.mpNpcs[pkt.npcIdx]) {
-        this.emotes.spawnBubble('😡 EH APAAN SIH?! SAYA TAMU!', 'alert', this.mpNpcs[pkt.npcIdx].rig.root, 3.2);
+        const hitNpc = this.mpNpcs[pkt.npcIdx];
+        hitNpcPos = hitNpc.rig.root.position;
+        hitNpc.brain.angryTimer = 3.2;
+        hitNpc.brain.reactLookX = pkt.x;
+        hitNpc.brain.reactLookZ = pkt.z;
+        this.emotes.spawnBubble('😡 HEH! SAYA KELUARGA MEMPELAI!', 'alert', hitNpc.rig.root, 3.6);
+
+        // Make 2-3 nearby NPCs turn their heads to stare & laugh at the WO!
+        let laughers = 0;
+        for (let i = 0; i < this.mpNpcs.length && laughers < 3; i++) {
+          if (i === pkt.npcIdx) continue;
+          const other = this.mpNpcs[i];
+          const d = Math.hypot(
+            other.rig.root.position.x - hitNpcPos.x,
+            other.rig.root.position.z - hitNpcPos.z,
+          );
+          if (d <= 9.5) {
+            other.brain.laughTimer = 3.2;
+            other.brain.reactLookX = pkt.x;
+            other.brain.reactLookZ = pkt.z;
+            const laughLine = LAUGH_WO_BUBBLES[laughers % LAUGH_WO_BUBBLES.length];
+            this.emotes.spawnBubble(`😂 ${laughLine}`, 'warn', other.rig.root, 3.2);
+            laughers++;
+          }
+        }
       }
 
       if (pkt.woId === localId) {
         this.localStunTimer = 3.0;
-        this.callbacks.onCameraShake(0.24, 0.35);
-        if (this.localRig) {
-          this.vfx.spawnComicPopup('🎺 MAAF SALAH ORANG!', 'alert', this.localRig.root.position);
+        this.callbacks.onCameraShake(0.28, 0.36);
+
+        // Pushback recoil knocking the WO slightly backward away from the angry NPC!
+        if (hitNpcPos) {
+          const rx = pkt.x - hitNpcPos.x;
+          const rz = pkt.z - hitNpcPos.z;
+          const rLen = Math.hypot(rx, rz) || 1;
+          this.callbacks.onLocalKnockback(rx / rLen, rz / rLen, 1.35);
         }
+
+        if (this.localRig) {
+          this.vfx.spawnComicPopup('🎺 SALAH ORANG!', 'alert', this.localRig.root.position);
+        }
+        // ONLY ONE crisp toast message (never duplicate stacked red banners!)
         this.callbacks.onToast(
-          `😱 MAAF SALAH ORANG! Itu tamu polos! Stun 3 detik (Sisa Nyawa Peluit: ${this.whistleCharges}/3)`,
+          `😱 MAAF SALAH ORANG! Itu tamu asli! Stun 3d • Sisa Peluit: ${this.whistleCharges}/3`,
           'twist',
         );
       } else {
@@ -1532,7 +2576,7 @@ export class MultiplayerMatchController {
           this.emotes.spawnBubble('😰 MAAF SALAH ORANG!', 'warn', woRp.rig.root, 3.0);
         }
         this.callbacks.onToast(
-          `😂 Staff WO salah tangkap tamu polos! (Sisa Nyawa Peluit: ${this.whistleCharges}/3)`,
+          `😂 Staff WO salah tangkap tamu polos! (Sisa Peluit: ${this.whistleCharges}/3)`,
           'good',
         );
       }
@@ -1826,7 +2870,23 @@ export class MultiplayerMatchController {
             (t) => !this.objectives[t],
           );
           if (nextTask) {
-            this.applyObjectiveAction({ taskId: nextTask, playerId: bot.id, kind: 'fuse' });
+            const kind = nextTask === 'sabotage' ? (Math.random() < 0.5 ? 'organ' : 'fuse') : undefined;
+            this.applyObjectiveAction({
+              taskId: nextTask,
+              playerId: bot.id,
+              kind,
+              x: pos.x,
+              z: pos.z,
+              dirX: Math.sin(rp.rig.root.rotation.y),
+              dirZ: Math.cos(rp.rig.root.rotation.y),
+            });
+            if (nextTask === 'sabotage') {
+              this.applyChaosEvent({
+                kind: kind === 'organ' ? 'CHAOS_DISCO' : 'CHAOS_BLACKOUT',
+                duration: kind === 'organ' ? 15 : 12,
+                triggeredBy: bot.id,
+              });
+            }
           } else if (Math.hypot(pos.x, pos.z - 12.6) < 2.5) {
             this.applyEscapeAction({ playerId: bot.id, authoritative: true });
           }
@@ -1863,6 +2923,7 @@ export class MultiplayerMatchController {
             0.38,
             this.colScratch,
           );
+          clampOutsidePelaminan(res);
           rp.targetX = res.x;
           rp.targetZ = res.z;
           rp.targetRotY = rotateNpcWithDeadzone(
@@ -1899,10 +2960,19 @@ export class MultiplayerMatchController {
     this.woDangerIntensity = 0;
     this.localEscaped = false;
     this.localMimicMode = false;
+    this.localSeatedChair = null;
+    this.localCarriedLoot = 'none';
+    this.localLootPocketed = false;
+    this.localPocketBulgeMesh = null;
+    this.localDetectiveCooldown = 0;
+    this.localQuickChatCooldown = 0;
+    this.fuseSabotageCooldown = 0;
+    this.organSabotageCooldown = 0;
     this.localStunTimer = 0;
     this.localWhistleCooldown = 0;
     this.localHeldItem = 'none';
     this.localHeldMesh = null;
+    this.npcDirector.reset();
   }
 
   private setupLocalPlayer(assign: MpRoleAssignment, isFps: boolean): void {
@@ -1915,6 +2985,12 @@ export class MultiplayerMatchController {
     this.scene.add(rig.root);
     this.localRig = rig;
     this.localAnimator = new CharacterAnimator(rig, 'idle');
+
+    if (assign.role === 'penyusup') {
+      const bulge = createPocketBulgeVisual();
+      rig.torso.add(bulge);
+      this.localPocketBulgeMesh = bulge;
+    }
   }
 
   private initStatsFromAssignments(): void {
@@ -1970,6 +3046,42 @@ export class MultiplayerMatchController {
       rig.root.add(dangerSprite);
     }
 
+    // Attach crisp 3D SpotLight Flashlight + subtle visible beam cone to every remote Staff WO for CHAOS_BLACKOUT!
+    let woFlashlight: THREE.SpotLight | null = null;
+    let woFlashlightTarget: THREE.Object3D | null = null;
+    let woFlashlightBeam: THREE.Mesh | null = null;
+    if (assign.role === 'wo') {
+      woFlashlight = new THREE.SpotLight(0xfff4d4, 5.2, 16, Math.PI / 6.5, 0.45, 1.5);
+      woFlashlight.position.set(0.18, 1.05, 0.28);
+      woFlashlight.castShadow = false;
+      woFlashlightTarget = new THREE.Object3D();
+      woFlashlightTarget.position.set(0.18, 0.45, 6.5);
+      rig.root.add(woFlashlight, woFlashlightTarget);
+      woFlashlight.target = woFlashlightTarget;
+      woFlashlight.visible = false;
+
+      const beamGeo = new THREE.CylinderGeometry(0.08, 0.85, 4.2, 12, 1, true);
+      beamGeo.rotateX(Math.PI / 2);
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: 0xfff5c0,
+        transparent: true,
+        opacity: 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      woFlashlightBeam = new THREE.Mesh(beamGeo, beamMat);
+      woFlashlightBeam.position.set(0.18, 0.98, 2.35);
+      woFlashlightBeam.visible = false;
+      rig.root.add(woFlashlightBeam);
+    }
+
+    // Subtle pocket bulge + steam visual for remote Penyusup when hiding loot in pocket!
+    let pocketBulgeMesh: THREE.Group | null = null;
+    if (assign.role === 'penyusup') {
+      pocketBulgeMesh = createPocketBulgeVisual();
+      rig.torso.add(pocketBulgeMesh);
+    }
+
     return {
       id,
       nickname: assign.nickname,
@@ -1981,6 +3093,12 @@ export class MultiplayerMatchController {
       heldMesh: null,
       allyMarker,
       dangerSprite,
+      woFlashlight,
+      woFlashlightTarget,
+      woFlashlightBeam,
+      pocketBulgeMesh,
+      pocketLoot: false,
+      steamAccum: 0,
       targetX: sp.x,
       targetZ: sp.z,
       targetRotY: 0,
@@ -1994,28 +3112,42 @@ export class MultiplayerMatchController {
   }
 
   private spawnFifteenAiNpcs(): void {
-    for (let i = 0; i < FIFTEEN_NPC_ROUTES.length; i++) {
-      const cfg = FIFTEEN_NPC_ROUTES[i];
-      const start = cfg.waypoints[0];
-      const rig = createCharacterForSkin('penyusup', cfg.skin, `TamuMP_${i + 1}`);
-      rig.root.position.set(start.x, 0, start.z);
+    this.npcDirector.reset();
+    for (let i = 0; i < FIFTEEN_NPC_SPAWNS.length; i++) {
+      const cfg = FIFTEEN_NPC_SPAWNS[i];
+      const isKru = i >= 13;
+      const rig = createCharacterForSkin(
+        'penyusup',
+        cfg.skin,
+        isKru ? `Kru Katering #${i - 12}` : `TamuMP_${i + 1}`,
+      );
+      rig.root.position.set(cfg.x, 0, cfg.z);
       this.scene.add(rig.root);
 
+      // Give the 2 Kru Katering NPCs a catering tray prop so walking into Dapur feels authentic!
+      if (isKru) {
+        const tray = this.createHeldPropMesh('food_plate');
+        if (tray) {
+          rig.heldItemSocket.add(tray);
+        }
+      }
+
+      const id = `mp_npc_${i}`;
+      const brain = this.npcDirector.createBrain(i, id);
       const animator = new CharacterAnimator(rig, 'walk', i * 0.55);
       this.mpNpcs.push({
         index: i,
-        id: `mp_npc_${i}`,
+        id,
         skin: cfg.skin,
+        isKruKatering: isKru,
         rig,
         animator,
         navigator: new NpcNavigator(),
-        waypoints: cfg.waypoints.map((w) => ({ ...w })),
-        currentWp: 1 % cfg.waypoints.length,
-        waitTimer: (i % 4) * 0.6,
-        idleAnim: NPC_IDLE_ANIMS[i % NPC_IDLE_ANIMS.length],
-        moveSpeed: MP_NPC_MIMIC_SPEED,
-        targetX: start.x,
-        targetZ: start.z,
+        brain,
+        moveSpeed: isKru ? MP_NPC_MIMIC_SPEED + 0.25 : MP_NPC_MIMIC_SPEED,
+        baseY: 0,
+        targetX: cfg.x,
+        targetZ: cfg.z,
         targetRotY: 0,
         targetAnim: 'walk',
       });
@@ -2073,12 +3205,12 @@ export class MultiplayerMatchController {
   private announceRoleStart(): void {
     if (this.localRole === 'wo') {
       this.callbacks.onToast(
-        '🕶️ KAMU STAFF WO! Cari Penyusup di antara 15 NPC & tekan [E]/Peluit! (3 Nyawa Salah Tangkap)',
+        '🕶️ STAFF WO! Tekan [Q] Tanya Saksi untuk lacak jejak & [E] Peluit untuk tangkap Penyusup!',
         'twist',
       );
     } else {
       this.callbacks.onToast(
-        '🥷 KAMU PENYUSUP! Tekan [C] Jalan Santai untuk menyamar, selesaikan 4 misi & kabur via Janur!',
+        '🥷 PENYUSUP! [C] Jalan Santai, [E] Duduk di Kursi, [F] Sembunyikan Barang, [5-8] Quick Chat!',
         'good',
       );
     }
@@ -2110,6 +3242,20 @@ export class MultiplayerMatchController {
       this.scene.remove(rp.rig.root);
     }
     this.remotePlayers.clear();
+
+    for (const c of this.evidenceClues) {
+      this.scene.remove(c.group);
+    }
+    this.evidenceClues.length = 0;
+
+    for (const sr of this.scanRings) {
+      this.scene.remove(sr.mesh);
+      sr.mesh.geometry.dispose();
+      (sr.mesh.material as THREE.Material).dispose();
+    }
+    this.scanRings.length = 0;
+
+    this.npcDirector.reset();
     this.practiceBots = [];
     this.statsMap.clear();
   }

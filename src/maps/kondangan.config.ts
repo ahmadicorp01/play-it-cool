@@ -512,7 +512,7 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       interactable: true,
       collider: { halfWidth: 0.92, halfDepth: 0.54 },
     },
-    // ZONE 2: Grand Pelaminan Stage at North of Aula Utama
+    // ZONE 2: Grand Pelaminan Stage at North of Aula Utama (strict exclusion collider covering full dais, steps & floral flanks)
     {
       id: 'landmark_pelaminan',
       type: 'pelaminan_stage',
@@ -520,7 +520,7 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       rotationY: 0,
       scale: 1.45,
       interactable: true,
-      collider: { halfWidth: 2.5, halfDepth: 1.35, offsetZ: -0.1 },
+      collider: { halfWidth: 3.15, halfDepth: 2.25, offsetZ: -0.05 },
     },
     // ZONE 2: 2 Buffet Stations along West wall of Aula Utama
     {
@@ -763,18 +763,26 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       { x: 19.5, z: 0.8 },
       { x: 22.2, z: 0.8 },
       { x: 24.9, z: 0.8 },
-      // Prestige velvet stanchions framing the Zuppa Soup Emas Pedestal (North-East arc)
+      // Prestige velvet stanchions framing the VIP Runway & Zuppa Soup Emas Pedestal
+      { x: 19.6, z: -8.6 },
+      { x: 19.6, z: -11.2 },
       { x: 19.6, z: -13.7 },
       { x: 21.8, z: -14.1 },
       { x: 24.0, z: -13.7 },
+      { x: 24.0, z: -11.2 },
+      { x: 24.0, z: -8.6 },
     ],
     velvetRopes: [
       { from: { x: 14.9, y: 0.82, z: -8.2 }, to: { x: 17.2, y: 0.82, z: -8.2 } },
       { from: { x: 17.2, y: 0.82, z: -8.2 }, to: { x: 19.5, y: 0.82, z: -8.2 } },
       { from: { x: 19.5, y: 0.82, z: 0.8 }, to: { x: 22.2, y: 0.82, z: 0.8 } },
       { from: { x: 22.2, y: 0.82, z: 0.8 }, to: { x: 24.9, y: 0.82, z: 0.8 } },
+      { from: { x: 19.6, y: 0.82, z: -8.6 }, to: { x: 19.6, y: 0.82, z: -11.2 } },
+      { from: { x: 19.6, y: 0.82, z: -11.2 }, to: { x: 19.6, y: 0.82, z: -13.7 } },
       { from: { x: 19.6, y: 0.82, z: -13.7 }, to: { x: 21.8, y: 0.82, z: -14.1 } },
       { from: { x: 21.8, y: 0.82, z: -14.1 }, to: { x: 24.0, y: 0.82, z: -13.7 } },
+      { from: { x: 24.0, y: 0.82, z: -13.7 }, to: { x: 24.0, y: 0.82, z: -11.2 } },
+      { from: { x: 24.0, y: 0.82, z: -11.2 }, to: { x: 24.0, y: 0.82, z: -8.6 } },
     ],
     hedges: buildPerimeterHedges(),
     motorcycles: buildParkedMotorcycles(),

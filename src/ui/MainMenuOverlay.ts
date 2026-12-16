@@ -1,0 +1,448 @@
+import { i18nStore, type GraphicsQuality } from '../i18n/translations';
+import { formatMatchTime } from '../systems/GameStateManager';
+import type { SoundEngine } from '../audio/SoundEngine';
+
+export interface MainMenuCallbacks {
+  onStartKondangan: () => void;
+  onOpenMultiplayer: () => void;
+  onToggleQuality: (next: GraphicsQuality) => void;
+}
+
+/**
+ * Cinematic Eye-Level Mobile Game Main Menu (Phase 5B):
+ * - Zero bulky center SaaS card! Open viewport showcasing the live bustling wedding hall.
+ * - Bold stylized arched PLAY IT COOL logo + tilted MISI KONDANGAN ribbon badge at upper-center.
+ * - One big juicy tactile golden MAIN SEKARANG button + compact best record chip at lower-center.
+ * - Compact corner icon buttons opening clean Mode Selector, Settings (ID/EN, Quality, Showcase),
+ *   and 3-Card How-To-Play modals.
+ */
+export class MainMenuOverlay {
+  private readonly callbacks: MainMenuCallbacks;
+  private readonly sound: SoundEngine;
+  private readonly unsubscribe: () => void;
+
+  private menuEl: HTMLDivElement | null = null;
+  private htpEl: HTMLDivElement | null = null;
+  private modesEl: HTMLDivElement | null = null;
+  private settingsEl: HTMLDivElement | null = null;
+  private endingsEl: HTMLDivElement | null = null;
+  private visible = true;
+  private startAfterHtp = false;
+
+  constructor(sound: SoundEngine, callbacks: MainMenuCallbacks) {
+    this.sound = sound;
+    this.callbacks = callbacks;
+
+    this.mountContainers();
+    this.render();
+    this.unsubscribe = i18nStore.subscribe(() => this.render());
+  }
+
+  public show(): void {
+    this.visible = true;
+    this.render();
+    this.menuEl?.classList.add('open');
+  }
+
+  public hide(): void {
+    this.visible = false;
+    this.menuEl?.classList.remove('open');
+    this.htpEl?.classList.remove('open');
+    this.modesEl?.classList.remove('open');
+    this.settingsEl?.classList.remove('open');
+    this.endingsEl?.classList.remove('open');
+  }
+
+  public isVisible(): boolean {
+    return this.visible;
+  }
+
+  public openHowToPlay(launchGameOnClose = false): void {
+    this.startAfterHtp = launchGameOnClose;
+    this.renderHowToPlay();
+    this.htpEl?.classList.add('open');
+  }
+
+  public dispose(): void {
+    this.unsubscribe();
+    this.menuEl?.remove();
+    this.htpEl?.remove();
+    this.modesEl?.remove();
+    this.settingsEl?.remove();
+    this.endingsEl?.remove();
+    this.menuEl = null;
+    this.htpEl = null;
+    this.modesEl = null;
+    this.settingsEl = null;
+    this.endingsEl = null;
+  }
+
+  private mountContainers(): void {
+    const menu = document.createElement('div');
+    menu.className = 'mainmenu-overlay open';
+    document.body.appendChild(menu);
+    this.menuEl = menu;
+
+    const htp = document.createElement('div');
+    htp.className = 'htp-overlay';
+    document.body.appendChild(htp);
+    this.htpEl = htp;
+
+    const modes = document.createElement('div');
+    modes.className = 'game-modal-overlay';
+    document.body.appendChild(modes);
+    this.modesEl = modes;
+
+    const settings = document.createElement('div');
+    settings.className = 'game-modal-overlay';
+    document.body.appendChild(settings);
+    this.settingsEl = settings;
+
+    const endings = document.createElement('div');
+    endings.className = 'game-modal-overlay';
+    document.body.appendChild(endings);
+    this.endingsEl = endings;
+  }
+
+  private render(): void {
+    if (!this.menuEl) return;
+
+    const tr = i18nStore.t();
+    const prog = i18nStore.getProgress();
+    const lang = i18nStore.getLang();
+    const bestTimeStr =
+      prog.bestTimeSeconds !== null ? formatMatchTime(prog.bestTimeSeconds) : '--:--';
+    const bestRankStr = prog.bestGrade ?? '-';
+    const endingsCount = prog.unlockedEndings.length;
+
+    this.menuEl.innerHTML = `
+      <div class="menu-corners-top">
+        <div class="menu-corner-left">
+          <button type="button" class="tactile-btn menu-mode-pill" data-act="modes">
+            🗺️ <span>${lang === 'id' ? 'Pilih Mode' : 'Game Modes'}</span>
+          </button>
+        </div>
+
+        <div class="menu-corner-right">
+          <button type="button" class="tactile-btn icon-round-btn" data-act="mute" title="Audio">
+            ${this.sound.isMuted() ? '🔇' : '🔊'}
+          </button>
+          <button type="button" class="tactile-btn icon-round-btn" data-act="htp" title="${tr.howToPlayBtn}">
+            ❓
+          </button>
+          <button type="button" class="tactile-btn icon-round-btn" data-act="settings" title="Settings">
+            ⚙️
+          </button>
+        </div>
+      </div>
+
+      <div class="menu-title-block">
+        <h1 class="menu-logo-arched">${tr.brandTitle}</h1>
+        <div class="menu-ribbon-badge">🎋 ${tr.brandSubtitle.toUpperCase()}</div>
+      </div>
+
+      <div class="menu-bottom-cta">
+        <div class="menu-cta-row">
+          <button type="button" class="tactile-btn gold menu-big-play-btn" data-act="play">
+            ${tr.playNow}
+          </button>
+          <button type="button" class="tactile-btn mint menu-mabar-btn" data-act="mabar">
+            🌐 Mabar Online (WO vs Penyusup)
+          </button>
+        </div>
+        <div class="menu-record-strip">
+          <span class="menu-record-chip">⏱️ ${bestTimeStr}</span>
+          <span class="menu-record-chip">🏆 ${tr.bestRankLabel}: ${bestRankStr}</span>
+          <button type="button" class="menu-record-chip clickable-chip" data-act="endings">${tr.endingsBadge(endingsCount)}</button>
+        </div>
+      </div>
+    `;
+
+    this.menuEl.querySelector('[data-act="modes"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.openModeSelector();
+    });
+
+    this.menuEl.querySelector('[data-act="mute"]')?.addEventListener('click', () => {
+      this.sound.toggleMute();
+      this.render();
+    });
+
+    this.menuEl.querySelector('[data-act="htp"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.openHowToPlay(false);
+    });
+
+    this.menuEl.querySelector('[data-act="settings"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.openSettingsModal();
+    });
+
+    this.menuEl.querySelector('[data-act="play"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.hide();
+      this.callbacks.onStartKondangan();
+    });
+
+    this.menuEl.querySelector('[data-act="mabar"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.hide();
+      this.callbacks.onOpenMultiplayer();
+    });
+
+    this.menuEl.querySelector('[data-act="endings"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.openEndingsGallery();
+    });
+
+    if (this.htpEl?.classList.contains('open')) this.renderHowToPlay();
+    if (this.modesEl?.classList.contains('open')) this.renderModeSelector();
+    if (this.settingsEl?.classList.contains('open')) this.renderSettingsModal();
+    if (this.endingsEl?.classList.contains('open')) this.renderEndingsGallery();
+  }
+
+  private openEndingsGallery(): void {
+    this.renderEndingsGallery();
+    this.endingsEl?.classList.add('open');
+  }
+
+  private renderEndingsGallery(): void {
+    if (!this.endingsEl) return;
+    const tr = i18nStore.t();
+    const unlocked = new Set(i18nStore.getProgress().unlockedEndings);
+
+    this.endingsEl.innerHTML = `
+      <div class="game-modal-card game-panel">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${tr.endingsGalleryTitle} (${unlocked.size}/4)</h2>
+            <p class="modal-sub">${tr.endingsGallerySub}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-endings">✕</button>
+        </div>
+
+        <div class="endings-grid">
+          ${tr.endingCards
+            .map((card) => {
+              const isOpen = unlocked.has(card.id);
+              return `
+                <div class="ending-gallery-card ${isOpen ? 'unlocked' : 'locked'}">
+                  <div class="ending-card-head">
+                    <span class="ending-card-icon">${isOpen ? card.icon : '🔒'}</span>
+                    <span class="ending-card-status">${isOpen ? '✓ UNLOCKED' : 'LOCKED'}</span>
+                  </div>
+                  <div class="ending-card-title">${isOpen ? card.title : '???'}</div>
+                  <p class="ending-card-desc">${isOpen ? card.desc : card.hint}</p>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+
+    this.endingsEl.querySelector('[data-act="close-endings"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.endingsEl?.classList.remove('open');
+    });
+  }
+
+  private openModeSelector(): void {
+    this.renderModeSelector();
+    this.modesEl?.classList.add('open');
+  }
+
+  private renderModeSelector(): void {
+    if (!this.modesEl) return;
+    const tr = i18nStore.t();
+    const lang = i18nStore.getLang();
+
+    this.modesEl.innerHTML = `
+      <div class="game-modal-card game-panel">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">🗺️ ${lang === 'id' ? 'Pilih Lokasi Nyusup' : 'Select Venue Mode'}</h2>
+            <p class="modal-sub">${tr.menuTagline}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-modes">✕</button>
+        </div>
+
+        <div class="menu-maps-grid">
+          <div class="map-card active-map">
+            <div class="map-card-top">
+              <span class="map-icon">🎋</span>
+              <span class="map-status playable">LIVE</span>
+            </div>
+            <div class="map-name">${tr.map1Title}</div>
+            <p class="map-desc">${tr.map1Desc}</p>
+            <button type="button" class="tactile-btn gold" style="padding:9px 14px; font-size:14px;" data-act="play-map1">
+              ${tr.playNow}
+            </button>
+          </div>
+
+          <div class="map-card locked-map">
+            <div class="map-card-top">
+              <span class="map-icon">🏠</span>
+              <span class="map-status locked">🔒 ${tr.comingSoon}</span>
+            </div>
+            <div class="map-name">${tr.map2Title}</div>
+            <p class="map-desc">${tr.map2Desc}</p>
+          </div>
+
+          <div class="map-card locked-map">
+            <div class="map-card-top">
+              <span class="map-icon">🏛️</span>
+              <span class="map-status locked">🔒 ${tr.comingSoon}</span>
+            </div>
+            <div class="map-name">${tr.map3Title}</div>
+            <p class="map-desc">${tr.map3Desc}</p>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modesEl.querySelector('[data-act="close-modes"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.modesEl?.classList.remove('open');
+    });
+
+    this.modesEl.querySelector('[data-act="play-map1"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.modesEl?.classList.remove('open');
+      this.hide();
+      this.callbacks.onStartKondangan();
+    });
+  }
+
+  private openSettingsModal(): void {
+    this.renderSettingsModal();
+    this.settingsEl?.classList.add('open');
+  }
+
+  private renderSettingsModal(): void {
+    if (!this.settingsEl) return;
+    const tr = i18nStore.t();
+    const lang = i18nStore.getLang();
+    const quality = i18nStore.getGraphicsQuality();
+
+    this.settingsEl.innerHTML = `
+      <div class="game-modal-card game-panel" style="max-width:440px;">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">⚙️ ${lang === 'id' ? 'Pengaturan' : 'Settings'}</h2>
+            <p class="modal-sub">${tr.brandTitle} • ${tr.brandSubtitle}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-settings">✕</button>
+        </div>
+
+        <div class="settings-rows">
+          <div class="settings-row">
+            <span class="settings-label">🌐 ${lang === 'id' ? 'Bahasa' : 'Language'}</span>
+            <button type="button" class="tactile-btn gold" style="padding:7px 16px;" data-act="set-lang">
+              ${lang === 'id' ? '🇮🇩 Indonesia' : '🇬🇧 English'}
+            </button>
+          </div>
+
+          <div class="settings-row">
+            <span class="settings-label">🔊 Audio</span>
+            <button type="button" class="tactile-btn ${this.sound.isMuted() ? 'coral' : 'mint'}" style="padding:7px 16px;" data-act="set-mute">
+              ${this.sound.isMuted() ? tr.soundOff : tr.soundOn}
+            </button>
+          </div>
+
+          <div class="settings-row">
+            <span class="settings-label">✨ ${lang === 'id' ? 'Grafis' : 'Graphics'}</span>
+            <button type="button" class="tactile-btn" style="padding:7px 16px;" data-act="set-quality">
+              ${quality === 'high' ? tr.qualityHigh : tr.qualityLow}
+            </button>
+          </div>
+
+          <div class="settings-row">
+            <span class="settings-label">🎨 3D Gallery</span>
+            <a class="tactile-btn" style="padding:7px 16px;" href="?mode=showcase">
+              ${tr.showcaseBtn}
+            </a>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.settingsEl.querySelector('[data-act="close-settings"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.settingsEl?.classList.remove('open');
+    });
+
+    this.settingsEl.querySelector('[data-act="set-lang"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      i18nStore.toggleLang();
+    });
+
+    this.settingsEl.querySelector('[data-act="set-mute"]')?.addEventListener('click', () => {
+      this.sound.toggleMute();
+      this.render();
+    });
+
+    this.settingsEl.querySelector('[data-act="set-quality"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      const next: GraphicsQuality = i18nStore.getGraphicsQuality() === 'high' ? 'low' : 'high';
+      i18nStore.setGraphicsQuality(next);
+      this.callbacks.onToggleQuality(next);
+    });
+  }
+
+  private renderHowToPlay(): void {
+    if (!this.htpEl) return;
+    const tr = i18nStore.t();
+
+    this.htpEl.innerHTML = `
+      <div class="game-modal-card game-panel">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">📖 ${tr.htpTitle}</h2>
+            <p class="modal-sub">${tr.htpSub}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-htp">✕</button>
+        </div>
+        <div class="htp-grid">
+          ${tr.htpCards
+            .map(
+              (c) => `
+            <div class="htp-step-card">
+              <div class="htp-step-icon">${c.icon}</div>
+              <div class="htp-step-title">${c.title}</div>
+              <p class="htp-step-body">${c.body}</p>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+        <button type="button" class="tactile-btn gold" style="padding:12px 28px; font-size:17px; align-self:center;" data-act="confirm-htp">
+          ${tr.htpStartBtn}
+        </button>
+      </div>
+    `;
+
+    const closeModal = (startGame: boolean) => {
+      this.sound.playUiClick();
+      i18nStore.markHowToPlaySeen();
+      this.htpEl?.classList.remove('open');
+      if (startGame) {
+        this.hide();
+        this.callbacks.onStartKondangan();
+      }
+    };
+
+    this.htpEl.querySelector('[data-act="close-htp"]')?.addEventListener('click', () => {
+      closeModal(false);
+    });
+    this.htpEl.querySelector('[data-act="confirm-htp"]')?.addEventListener('click', () => {
+      closeModal(this.startAfterHtp);
+    });
+  }
+}

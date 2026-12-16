@@ -1,0 +1,28 @@
+{
+  "name": "play-it-cool",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Play It Cool: Misi Kondangan — Stylized 3D social-stealth comedy game",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:android": "npm run build && npx cap sync android",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^8.7.1",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/screen-orientation": "^9.0.2",
+    "@capacitor/status-bar": "^9.0.2",
+    "@supabase/supabase-js": "^2.120.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

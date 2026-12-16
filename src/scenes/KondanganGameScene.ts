@@ -1,0 +1,3726 @@
+import * as THREE from 'three';
+import type {
+  AnimationState,
+  HidingSpotConfig,
+  ItemType,
+  MapConfig,
+  MapZoneConfig,
+  Vec3,
+  WorldInteractableConfig,
+} from '../types/game.types';
+import type { IStateSync } from '../network/IStateSync';
+import {
+  CharacterAnimator,
+  createCharacter,
+  createWeddingCouple,
+  type CharacterRig,
+  type WeddingCoupleHandle,
+} from '../graphics/CharacterFactory';
+import { createProp } from '../graphics/PropFactory';
+import { FirstPersonViewmodel } from '../graphics/FirstPersonViewmodel';
+import { VFXManager } from '../graphics/VFXManager';
+import { SoundEngine } from '../audio/SoundEngine';
+import { i18nStore, type GraphicsQuality } from '../i18n/translations';
+import { CollisionSystem, type CollisionResolution } from '../engine/CollisionSystem';
+import {
+  GridPathfinder,
+  NpcNavigator,
+  rotateNpcWithDeadzone,
+  type SeparationNeighbor,
+  type Vec2Point,
+} from '../engine/Pathfinding';
+import { CameraController } from '../engine/CameraController';
+import { InputManager } from '../engine/InputManager';
+import { MapBuilder, type BuiltMap, type WorldPickupHandle } from '../engine/MapBuilder';
+import {
+  MissionSystem,
+  type CampaignAct,
+  type MissionObjectiveId,
+} from '../systems/MissionSystem';
+import { SuspicionSystem } from '../systems/SuspicionSystem';
+import { EmoteSystem, type TacticalEmoteId } from '../systems/EmoteSystem';
+import { AISystem } from '../systems/AISystem';
+import { GameStateManager, formatMatchTime } from '../systems/GameStateManager';
+import { WeddingEventDirector } from '../systems/WeddingEventDirector';
+import { MainMenuOverlay } from '../ui/MainMenuOverlay';
+import { PrologueOverlay } from '../ui/PrologueOverlay';
+import {
+  SupabaseStateSync,
+  sanitizeRoomCode,
+  type MpMatchDurationMinutes,
+  type MpMatchEndPacket,
+  type MpMatchStartPacket,
+  type MpRole,
+} from '../network/SupabaseStateSync';
+import { MultiplayerLobby } from '../ui/MultiplayerLobby';
+import {
+  MP_NPC_MIMIC_SPEED,
+  MultiplayerMatchController,
+  POS_SATPAM_POS,
+} from '../systems/MultiplayerMatchController';
+
+interface AmbientNpcAgent {
+  id: string;
+  rig: CharacterRig;
+  animator: CharacterAnimator;
+  navigator: NpcNavigator;
+  waypoints: Vec3[];
+  currentWaypoint: number;
+  waitTimer: number;
+  idleAnim: AnimationState;
+  moveSpeed: number;
+  seated: boolean;
+  baseRotY: number;
+}
+
+const AMBIENT_IDLE_POOL: AnimationState[] = ['idle', 'eat', 'phone', 'fan', 'nod', 'pose'];
+const SEATED_IDLE_POOL: AnimationState[] = ['idle', 'fan', 'nod', 'phone'];
+
+/**
+ * Playable Phase 5B Map Kondangan Scene:
+ * - Warm Golden-Afternoon / Evening Indonesian Wedding Tent Venue w/ Ceiling Canopy,
+ *   65 Glowing String Lights, Lush Multi-Layered Planters, 3D Signboards, & Bride/Groom Couple
+ * - Cinematic Eye-Level Main Menu orbiting Budi sweating nervously near the West Buffet
+ * - Dual Eye-Level Camera (FPS w/ 3D Hand Viewmodel + Close Over-The-Shoulder TPS)
+ * - Chunky Tactile 2-Thumb Mobile Game HUD (Expressive Budi Suspicion Bar, Priority Objective
+ *   + Live Directional Compass + Expandable Checklist, Sprint/Camera/Emote Thumb Arc)
+ * - Anti-Nabrak Grid A* Pathfinding + Boids Separation + "Act Normal" Eye-Contact Head-Tracking
+ * - Optimized 60 FPS / <50 Draw Calls pipeline
+ */
+export class KondanganGameScene {
+  private readonly container: HTMLElement;
+  private readonly stateSync: IStateSync;
+  private readonly mapConfig: MapConfig;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hallGlow: THREE.PointLight;
+  private readonly stageGlow: THREE.PointLight;
+
+  private readonly collision = new CollisionSystem();
+  private readonly pathfinder = new GridPathfinder();
+  private readonly cameraController: CameraController;
+  private readonly viewModel: FirstPersonViewmodel;
+  private readonly input: InputManager;
+  private readonly builtMap: BuiltMap;
+  private readonly weddingCouple: WeddingCoupleHandle;
+
+  // Game Systems
+  private readonly sound = new SoundEngine();
+  private readonly vfx: VFXManager;
+  private readonly missions = new MissionSystem();
+  private readonly suspicion = new SuspicionSystem();
+  private readonly emotes: EmoteSystem;
+  private readonly ai: AISystem;
+  private readonly gameState: GameStateManager;
+  private readonly eventDirector: WeddingEventDirector;
+  private readonly mainMenu: MainMenuOverlay;
+  private readonly prologue: PrologueOverlay;
+  private readonly unsubI18n: () => void;
+
+  // Phase 7 Online Asymmetric Multiplayer ("Mode Mabar: WO vs Penyusup")
+  private readonly mpSync: SupabaseStateSync;
+  private readonly mpLobby: MultiplayerLobby;
+  private readonly mpController: MultiplayerMatchController;
+  private mpModeActive = false;
+  private mpRescueProgress = 0;
+  private mpLocalEmoteAnim: TacticalEmoteId | null = null;
+  private mpLocalEmoteTimer = 0;
+  private mpLastHudRenderKey = '';
+  private mpHudEl: HTMLDivElement | null = null;
+  private mpMimicBtnEl: HTMLButtonElement | null = null;
+  private mpStatusBannerEl: HTMLDivElement | null = null;
+  private lastOfflinePracticeConfig: {
+    role: MpRole;
+    duration: MpMatchDurationMinutes;
+    nickname: string;
+  } | null = null;
+
+  // Player Budi
+  private readonly playerId = 'player_budi';
+  private readonly playerRig: CharacterRig;
+  private readonly playerAnimator: CharacterAnimator;
+  private readonly playerPos = new THREE.Vector3();
+  private readonly spawnPoint = new THREE.Vector3();
+  private readonly spawnRotY: number;
+  private playerRotY = Math.PI;
+  private playerVelX = 0;
+  private playerVelZ = 0;
+  private equippedMesh: THREE.Object3D | null = null;
+  private equippedItemType: ItemType = 'none';
+  private caughtFocusPos: THREE.Vector3 | null = null;
+  private prevDetectingWo = false;
+  private recentEmoteBlunderTimer = 0;
+  private lastPlayerSprinting = false;
+
+  // Ambient Guest NPCs (9 Seated on chairs + Chatting Pair + A* Roaming)
+  private readonly ambientNpcs: AmbientNpcAgent[] = [];
+  private readonly receptionPos = new THREE.Vector3(4.1, 0, 10.1);
+  private readonly blowerPositions: Vec3[] = [];
+  private readonly objectiveCoords: Record<MissionObjectiveId, { x: number; z: number }>;
+
+  // Pre-allocated scratch buffers (ZERO per-frame allocations!)
+  private readonly neighborsPool: SeparationNeighbor[] = [];
+  private readonly steerVelScratch: Vec2Point = { x: 0, z: 0 };
+  private readonly wallNormalScratch: Vec2Point = { x: 0, z: 0 };
+  private readonly colScratch: CollisionResolution = { x: 0, z: 0, collided: false };
+  private readonly cineMidScratch = new THREE.Vector3();
+  private readonly cineOffsetScratch = new THREE.Vector3();
+
+  // Phase 6A Stealth Adventure state (Hiding Spots, Fuse Box Blackout, Clues, Guestbook Checkpoint)
+  private activeHidingSpot: HidingSpotConfig | null = null;
+  private hideCaught = false;
+  private hidePeekYawOffset = 0;
+  private nearestHidingSpot: HidingSpotConfig | null = null;
+  private nearestInteractable: WorldInteractableConfig | null = null;
+  private nearKangParkir = false;
+  private blackoutTimer = 0;
+  private fuseCooldown = 0;
+  private guestbookCleared = false;
+  private gateWarningTriggered = false;
+  private prevPlayerZ = 20.5;
+  private lastPlayerInWoCone = false;
+  private readonly discoveredClues = new Set<string>();
+  private hidePeekOverlayEl: HTMLDivElement | null = null;
+  private clueBannerEl: HTMLDivElement | null = null;
+  private clueBannerTimer = 0;
+
+  // Phase 6B Campaign, Micro-Interactions, Lockdown, Organ Remix & Viral Ending state
+  private readonly organStagePos = new THREE.Vector3(9.8, 0, 6.8);
+  private readonly sideExitPos = new THREE.Vector3(-9.4, 0, 11.4);
+  private readonly pelaminanPromptPos = new THREE.Vector3(0, 0, -13.4);
+  private lockdownBarrierMesh: THREE.Group | null = null;
+  private viralSpotlightMesh: THREE.Mesh | null = null;
+  private organRemixTimer = 0;
+  private organRemixCooldown = 0;
+  private nearOrganStage = false;
+  private nearViralPelaminan = false;
+  private guestbookModalOpen = false;
+  private guestbookOverlayEl: HTMLDivElement | null = null;
+  private storyBannerEl: HTMLDivElement | null = null;
+  private storyBannerTimer = 0;
+  private holdRingShellEl: HTMLDivElement | null = null;
+  private holdRingFillEl: SVGCircleElement | null = null;
+  private holdRingPctEl: HTMLSpanElement | null = null;
+  private holdRingLabelEl: HTMLDivElement | null = null;
+  private holdTargetPickup: WorldPickupHandle | null = null;
+  private holdProgress = 0;
+  private holdRustleAccum = 0;
+  private activeNoisePos: THREE.Vector3 | null = null;
+  private buffetInteractCooldown = 0;
+  private lastLookDeltaYaw = 0;
+  private lastLookDeltaPitch = 0;
+  private readonly holdDuration = 3.0;
+  private readonly buffetServeDuration = 1.2;
+
+  // HUD DOM elements + dirty-check caches
+  private readonly showPerfDebug: boolean;
+  private hudRoot: HTMLDivElement | null = null;
+  private crosshairEl: HTMLDivElement | null = null;
+  private missionWidgetEl: HTMLDivElement | null = null;
+  private priorityPillEl: HTMLButtonElement | null = null;
+  private compassArrowEl: HTMLSpanElement | null = null;
+  private priorityProgressEl: HTMLSpanElement | null = null;
+  private priorityLabelEl: HTMLSpanElement | null = null;
+  private missionHeaderEl: HTMLSpanElement | null = null;
+  private missionListEl: HTMLUListElement | null = null;
+  private suspicionShellEl: HTMLDivElement | null = null;
+  private budiMoodFaceEl: HTMLDivElement | null = null;
+  private suspicionTitleEl: HTMLSpanElement | null = null;
+  private suspicionFillEl: HTMLDivElement | null = null;
+  private suspicionTextEl: HTMLSpanElement | null = null;
+  private zonePillEl: HTMLDivElement | null = null;
+  private buffChipsEl: HTMLDivElement | null = null;
+  private perfBadgeEl: HTMLSpanElement | null = null;
+  private hudMuteBtn: HTMLButtonElement | null = null;
+  private hudLangBtn: HTMLButtonElement | null = null;
+  private hudQualBtn: HTMLButtonElement | null = null;
+  private hudMenuBtn: HTMLButtonElement | null = null;
+  private toastEl: HTMLDivElement | null = null;
+  private toastTimer = 0;
+
+  private currentPriorityId: MissionObjectiveId = 'sate';
+  private lastZoneText = '';
+  private lastSusPct = -1;
+  private lastSusText = '';
+  private lastMoodTier = '';
+  private lastCompassDeg = -999;
+
+  // Loop & performance tracking
+  private rafId: number | null = null;
+  private lastTime = 0;
+  private elapsed = 0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private nearestPickup: WorldPickupHandle | null = null;
+  private currentZone: MapZoneConfig | null = null;
+
+  constructor(container: HTMLElement, stateSync: IStateSync, mapConfig: MapConfig) {
+    this.container = container;
+    this.stateSync = stateSync;
+    this.mapConfig = mapConfig;
+    this.showPerfDebug = new URLSearchParams(window.location.search).get('debug') === '1';
+
+    // Map each objective ID to its world coordinates for the live directional compass
+    const findPickupCoord = (id: string, fallback: { x: number; z: number }) => {
+      const p = mapConfig.pickups.find((x) => x.id === id);
+      return p ? { x: p.position.x, z: p.position.z } : fallback;
+    };
+    const gateMarker = mapConfig.zones.find((z) => z.kind === 'entrance_gate')?.markerPosition;
+    const fuseInter = mapConfig.interactables?.find((x) => x.kind === 'fuse_box');
+    this.objectiveCoords = {
+      infiltrate: { x: 3.6, z: 11.7 },
+      sate: findPickupCoord('pickup_plate_sate', { x: -11.05, z: 0.7 }),
+      rendang: findPickupCoord('pickup_plate_rendang', { x: -11.05, z: -4.1 }),
+      nametag: findPickupCoord('pickup_nametag_panitia', { x: -23.2, z: -15.6 }),
+      kresek: findPickupCoord('pickup_kresek_loot', { x: -24.2, z: -4.5 }),
+      zuppa: findPickupCoord('pickup_zuppa_vip_1', { x: 21.8, z: -11.5 }),
+      distraction: fuseInter ? { x: fuseInter.position.x, z: fuseInter.position.z } : { x: -13.5, z: -1.8 },
+      escape: gateMarker ? { x: gateMarker.x, z: gateMarker.z } : { x: 0, z: 12.8 },
+    };
+
+    // Renderer tuned for bright stylized 60 FPS PBR on desktop & Android
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(this.renderer.domElement);
+
+    // Warm Golden-Afternoon / Evening Indonesian Wedding Reception Atmosphere!
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xf6cfa0);
+    this.scene.fog = new THREE.FogExp2(0xf4cfa0, 0.0135);
+
+    // Dual Eye-Level Camera (default FPS) + 3D First-Person Hand Viewmodel
+    this.camera = new THREE.PerspectiveCamera(
+      68,
+      container.clientWidth / Math.max(container.clientHeight, 1),
+      0.06,
+      145,
+    );
+    this.scene.add(this.camera);
+
+    this.viewModel = new FirstPersonViewmodel();
+    this.camera.add(this.viewModel.root);
+
+    this.cameraController = new CameraController(this.camera, 'fps');
+    this.cameraController.setWorldBounds(mapConfig.bounds);
+
+    // Cozy Golden-Hour + Glowing Reception String-Light Illumination (STRICTLY 1 shadow caster, 1024px!)
+    this.hemiLight = new THREE.HemisphereLight(0xffe7bd, 0x8e664a, 1.32);
+    this.hemiLight.position.set(0, 18, 0);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xffd796, 2.05);
+    this.sunLight.position.set(9, 15, 10);
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 42;
+    const d = 15.5;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.035;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    const rim = new THREE.DirectionalLight(0xffbe88, 0.56);
+    rim.castShadow = false;
+    rim.position.set(-10, 6, -11);
+    this.scene.add(rim);
+
+    // 2 subtle non-shadow warm amber PointLight accents under the overhead string lights
+    this.hallGlow = new THREE.PointLight(0xffbd63, 3.4, 28, 1.5);
+    this.hallGlow.position.set(0, 5.4, -1.5);
+    this.hallGlow.castShadow = false;
+    this.scene.add(this.hallGlow);
+
+    this.stageGlow = new THREE.PointLight(0xffca7a, 3.2, 24, 1.5);
+    this.stageGlow.position.set(0, 5.0, -14.2);
+    this.stageGlow.castShadow = false;
+    this.scene.add(this.stageGlow);
+
+    // Build enclosed golden-hour 4-Zone Map Kondangan
+    const builder = new MapBuilder();
+    this.builtMap = builder.build(mapConfig, this.collision);
+    this.scene.add(this.builtMap.root);
+
+    // Spawn smiling Bride & Groom Chibi Couple waving joyfully atop the North Pelaminan stage!
+    this.weddingCouple = createWeddingCouple();
+    this.weddingCouple.root.position.set(0, 0.44, -16.3);
+    this.scene.add(this.weddingCouple.root);
+
+    // Auto-bake 0.5m Grid A* Walkability Map inflated by +0.45m character radius margin!
+    this.pathfinder.bake(
+      this.collision.getWorldBounds(),
+      this.collision.getBoxes(),
+      0.5,
+      0.45,
+    );
+
+    this.applyGraphicsQuality(i18nStore.getGraphicsQuality());
+
+    const receptionProp = mapConfig.props.find((p) => p.type === 'reception_gift_box');
+    if (receptionProp) {
+      this.receptionPos.set(
+        receptionProp.position.x,
+        receptionProp.position.y,
+        receptionProp.position.z,
+      );
+    }
+    if (mapConfig.furniture?.blowerFans) {
+      for (const b of mapConfig.furniture.blowerFans) {
+        this.blowerPositions.push({ x: b.x, y: 0, z: b.z });
+      }
+    }
+
+    // Spawn Player Budi
+    const playerSpawn = mapConfig.spawns.find((s) => s.role === 'player');
+    const spPos = playerSpawn?.position ?? { x: 0, y: 0, z: 10.2 };
+    this.spawnPoint.set(spPos.x, 0, spPos.z);
+    this.spawnRotY = playerSpawn?.rotationY ?? Math.PI;
+    this.playerPos.copy(this.spawnPoint);
+    this.playerRotY = this.spawnRotY;
+
+    this.playerRig = createCharacter('player', { displayName: 'Budi' });
+    // Place Budi nervously near the West Buffet for the live Eye-Level Main Menu showcase!
+    this.positionBudiForMenuShowcase();
+    this.scene.add(this.playerRig.root);
+    this.playerAnimator = new CharacterAnimator(this.playerRig, 'fan');
+
+    this.stateSync.upsertEntity({
+      id: this.playerId,
+      role: 'player',
+      displayName: 'Budi',
+      position: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
+      rotationY: this.playerRotY,
+      velocity: { x: 0, y: 0, z: 0 },
+      animation: 'idle',
+      emote: 'none',
+      heldItem: 'none',
+      suspicion: 0,
+      stamina: 100,
+      isDisguised: false,
+      updatedAt: performance.now(),
+    });
+
+    // Initialize Systems
+    this.vfx = new VFXManager(this.scene);
+    this.registerHeroPickupSparkles();
+
+    this.emotes = new EmoteSystem(this.scene);
+
+    this.ai = new AISystem(this.scene, this.collision, this.pathfinder, this.emotes, (res) => {
+      const tr = i18nStore.t();
+      this.suspicion.addInstant(res.suspicionDelta);
+
+      if (res.suspicionDelta < 0) {
+        this.sound.playBuffPositive();
+        this.vfx.spawnComicPopup(tr.comicCalm(res.suspicionDelta), 'good', this.playerPos);
+      } else if (res.suspicionDelta > 0) {
+        this.sound.playBuffPenalty();
+        this.recentEmoteBlunderTimer = 3.5;
+        this.cameraController.triggerShake(0.18, 0.28);
+        this.vfx.spawnComicPopup(tr.comicCuriga(res.suspicionDelta), 'alert', this.playerPos);
+      } else {
+        this.sound.playUiClick();
+      }
+
+      const prefix =
+        res.outcome === 'smooth'
+          ? tr.qteToastSmooth
+          : res.outcome === 'neutral'
+            ? tr.qteToastNeutral
+            : res.timedOut
+              ? tr.qteToastTimeout
+              : tr.qteToastBlunder;
+      this.showToast(`${prefix} "${res.ibuReply}"`);
+    });
+
+    this.gameState = new GameStateManager({
+      onReplay: () => {
+        this.sound.playUiClick();
+        this.startPlayableRun();
+      },
+      onRetryCheckpoint: (act) => {
+        this.sound.playUiClick();
+        this.retryFromActCheckpoint(act);
+      },
+      onSecondChance: () => {
+        this.sound.playBuffPositive();
+        this.handleSecondChance();
+      },
+      onBackToMenu: () => {
+        this.sound.playUiClick();
+        this.returnToMainMenu();
+      },
+    });
+
+    // Live Wedding MC Director Chaos Events (Acts 2-4)
+    this.eventDirector = new WeddingEventDirector(this.scene, this.sound, {
+      onSpotlightOutcome: (outcome) => {
+        const tr = i18nStore.t();
+        if (outcome === 'win') {
+          this.suspicion.addInstant(-10);
+          this.vfx.spawnComicPopup(tr.comicCalm(-10), 'good', this.playerPos);
+          this.showToast(tr.spotlightWin);
+        } else {
+          this.suspicion.addInstant(20);
+          this.cameraController.triggerShake(0.2, 0.3);
+          this.vfx.spawnComicPopup(tr.comicCuriga(20), 'alert', this.playerPos);
+          this.showToast(tr.spotlightFail);
+        }
+      },
+    });
+
+    this.buildDynamicCampaignVisuals();
+
+    // Spawn Lively Wedding Crowd (9 seated on chairs + chatting pair + A* roaming)
+    this.spawnAmbientGuests();
+    this.initNeighborsPool();
+
+    // Unified Desktop + 2-Thumb Mobile Controls
+    this.input = new InputManager(this.renderer.domElement, {
+      onInteract: () => this.handleInteractTap(),
+      onEmote: (id) => this.handleEmote(id),
+      onToggleCamera: () => this.toggleCameraMode(),
+      onToggleMimic: () => this.handleToggleMimic(),
+    });
+    this.input.setCameraModeLabel(this.cameraController.getMode());
+
+    // Mount Gameplay HUD (hidden while Main Menu is open)
+    this.mountGameHud();
+    this.setGameplayHudVisible(false);
+    this.input.setVisible(false);
+
+    // Phase 7: Initialize Supabase Realtime Sync, Lobby UI & Asymmetric Match Controller
+    this.mpSync = new SupabaseStateSync();
+    this.mpLobby = new MultiplayerLobby(this.sound, this.mpSync, {
+      onStartOnlineMatch: (packet) => this.startMultiplayerOnlineRound(packet),
+      onStartOfflinePractice: (role, dur, nick) =>
+        this.startMultiplayerOfflinePractice(role, dur, nick),
+      onLeaveToMainMenu: () => this.returnToMainMenu(),
+      onBackToLobbyAfterMatch: () => this.handleReturnToMpLobby(),
+    });
+
+    this.mpController = new MultiplayerMatchController(
+      this.scene,
+      this.collision,
+      this.pathfinder,
+      this.emotes,
+      this.vfx,
+      this.sound,
+      this.mpSync,
+      {
+        onToast: (msg, tone) => this.showToast(msg, tone),
+        onCameraShake: (intensity, dur) => this.cameraController.triggerShake(intensity, dur),
+        onBlackoutStateChange: (active) => this.applyBlackoutAtmosphere(active),
+        onRemixStateChange: (active) => this.sound.setRemixMode(active),
+        onMatchEnded: (packet, isOfflinePractice) =>
+          this.handleMpMatchEnded(packet, isOfflinePractice),
+        onLocalTeleport: (x, z, rotY) => {
+          this.playerPos.set(x, 0, z);
+          this.playerRotY = rotY;
+          this.playerVelX = 0;
+          this.playerVelZ = 0;
+          this.cameraController.snapTo(this.playerPos, rotY);
+        },
+      },
+    );
+
+    this.mpSync.setCallbacks({
+      onPresenceChange: (players, isHost, dur) =>
+        this.mpLobby.handlePresenceUpdate(players, isHost, dur),
+      onConnectionStatus: (status, msg) => this.mpLobby.handleConnectionStatus(status, msg),
+      onMatchStart: (packet) => {
+        this.mpLobby.hide();
+        this.mainMenu.hide();
+        this.startMultiplayerOnlineRound(packet);
+      },
+      onRemotePlayerPacket: (player) => this.mpController.handleRemotePlayerPacket(player),
+      onNpcSnapshot: (snap) => this.mpController.handleHostNpcSnapshot(snap),
+      onObjectiveAction: (pkt) => this.mpController.handleIncomingObjective(pkt),
+      onWhistleAction: (pkt) => this.mpController.handleIncomingWhistle(pkt),
+      onRescueAction: (pkt) => this.mpController.handleIncomingRescue(pkt),
+      onEscapeAction: (pkt) => this.mpController.handleIncomingEscape(pkt),
+      onEmoteAction: (pkt) => this.mpController.handleIncomingEmote(pkt),
+      onMatchEnd: (pkt) => this.mpController.handleIncomingMatchEnd(pkt),
+      onReturnToLobby: () => this.handleReturnToMpLobby(),
+    });
+
+    // Mount Cinematic Mobile Main Menu Overlay + 4-Panel Comic Prologue!
+    this.prologue = new PrologueOverlay(this.sound);
+    this.mainMenu = new MainMenuOverlay(this.sound, {
+      onStartKondangan: () => {
+        this.prologue.start(() => this.startPlayableRun());
+      },
+      onOpenMultiplayer: () => {
+        this.mpLobby.open();
+      },
+      onToggleQuality: (q) => this.applyGraphicsQuality(q),
+    });
+
+    // Auto-fill & open Multiplayer Lobby when opened via Invite Link (?room=KOND)
+    const inviteRoom = sanitizeRoomCode(new URLSearchParams(window.location.search).get('room') ?? '');
+    if (inviteRoom.length === 4) {
+      this.mainMenu.hide();
+      this.mpLobby.open(inviteRoom);
+    }
+
+    this.unsubI18n = i18nStore.subscribe(() => {
+      this.refreshHudStaticLabels();
+      this.refreshMissionHud();
+    });
+
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
+  }
+
+  private positionBudiForMenuShowcase(): void {
+    // Stage Budi nervously peeking near the West Buffet so the unobstructed Main Menu camera
+    // cleanly frames Pelaminan + seated/strolling guests + Budi with ZERO pillars blocking!
+    this.playerPos.set(-7.6, 0, -2.0);
+    this.playerRotY = 1.95;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerRig.setBodyVisible(true);
+  }
+
+  public applyGraphicsQuality(quality: GraphicsQuality): void {
+    const isHigh = quality === 'high';
+    const maxDpr = isHigh ? 1.5 : 1.0;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxDpr));
+    this.renderer.shadowMap.enabled = isHigh;
+    this.sunLight.castShadow = isHigh;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.refreshHudStaticLabels();
+  }
+
+  private toggleCameraMode(): void {
+    if (!this.gameState.isPlaying() && !this.mpModeActive) return;
+    this.sound.playUiClick();
+    const next = this.cameraController.toggleMode();
+    if (this.mpModeActive) {
+      this.mpController.setLocalBodyVisible(next === 'tps');
+    } else {
+      this.playerRig.setBodyVisible(next === 'tps');
+    }
+    this.input.setCameraModeLabel(next);
+    if (this.crosshairEl) {
+      this.crosshairEl.style.display = next === 'fps' ? 'block' : 'none';
+    }
+    this.refreshHudStaticLabels();
+  }
+
+  private registerHeroPickupSparkles(): void {
+    for (const p of this.builtMap.pickups) {
+      if (p.config.itemType === 'zuppa_soup') {
+        this.vfx.registerSparkle(
+          p.config.id,
+          new THREE.Vector3(p.config.position.x, p.config.position.y, p.config.position.z),
+          0xffd152,
+        );
+      } else if (p.config.itemType === 'name_tag') {
+        this.vfx.registerSparkle(
+          p.config.id,
+          new THREE.Vector3(p.config.position.x, p.config.position.y, p.config.position.z),
+          0x63d0ff,
+        );
+      }
+    }
+  }
+
+  private spawnAmbientGuests(): void {
+    const guestSpawns = this.mapConfig.spawns.filter((s) => s.role === 'guest_npc');
+
+    guestSpawns.forEach((sp, idx) => {
+      const rig = createCharacter('guest_npc', {
+        variantIndex: sp.variantIndex ?? idx % 3,
+        displayName: `Tamu #${idx + 1}`,
+      });
+      rig.root.position.set(sp.position.x, sp.position.y, sp.position.z);
+      rig.root.rotation.y = sp.rotationY;
+      this.scene.add(rig.root);
+
+      const initialAnim = sp.initialAnimation ?? 'idle';
+      const animator = new CharacterAnimator(rig, initialAnim, idx * 0.73);
+      const isSeated = Boolean(sp.seated);
+      if (isSeated) {
+        animator.setSeated(true);
+      }
+
+      this.ambientNpcs.push({
+        id: sp.id,
+        rig,
+        animator,
+        navigator: new NpcNavigator(),
+        waypoints: sp.patrolWaypoints ? sp.patrolWaypoints.map((w) => ({ ...w })) : [],
+        currentWaypoint: sp.patrolWaypoints && sp.patrolWaypoints.length > 1 ? 1 : 0,
+        waitTimer: sp.patrolWaypoints ? 0 : 2.5 + (idx % 4),
+        idleAnim:
+          initialAnim === 'walk'
+            ? AMBIENT_IDLE_POOL[idx % AMBIENT_IDLE_POOL.length]
+            : initialAnim,
+        moveSpeed: 1.5 + (idx % 3) * 0.2,
+        seated: isSeated,
+        baseRotY: sp.rotationY,
+      });
+    });
+  }
+
+  private initNeighborsPool(): void {
+    this.neighborsPool.length = 0;
+    this.neighborsPool.push({ id: this.playerId, x: this.playerPos.x, z: this.playerPos.z });
+    for (const a of this.ai.getAgentPositions()) {
+      this.neighborsPool.push({ id: a.id, x: a.pos.x, z: a.pos.z });
+    }
+    for (const g of this.ambientNpcs) {
+      if (!g.seated) {
+        this.neighborsPool.push({
+          id: g.id,
+          x: g.rig.root.position.x,
+          z: g.rig.root.position.z,
+        });
+      }
+    }
+  }
+
+  private syncNeighborsPool(): void {
+    let idx = 0;
+    this.neighborsPool[idx].x = this.playerPos.x;
+    this.neighborsPool[idx].z = this.playerPos.z;
+    idx++;
+
+    const aiAgents = this.ai.getAgentPositions();
+    for (let i = 0; i < aiAgents.length; i++) {
+      this.neighborsPool[idx].x = aiAgents[i].pos.x;
+      this.neighborsPool[idx].z = aiAgents[i].pos.z;
+      idx++;
+    }
+
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      const g = this.ambientNpcs[i];
+      if (!g.seated) {
+        this.neighborsPool[idx].x = g.rig.root.position.x;
+        this.neighborsPool[idx].z = g.rig.root.position.z;
+        idx++;
+      }
+    }
+  }
+
+  public start(): void {
+    if (this.rafId !== null) return;
+    this.lastTime = performance.now();
+    const tick = (now: number) => {
+      this.rafId = requestAnimationFrame(tick);
+      const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+      this.lastTime = now;
+      this.update(dt);
+      this.renderer.render(this.scene, this.camera);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public dispose(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.unsubI18n();
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    void this.mpSync.disconnect();
+    this.mpController.dispose();
+    this.mpLobby.dispose();
+    this.input.dispose();
+    this.ai.dispose();
+    this.gameState.dispose();
+    this.eventDirector.dispose();
+    this.mainMenu.dispose();
+    this.prologue.dispose();
+    this.vfx.dispose();
+    this.sound.dispose();
+    this.emotes.reset();
+    this.hidePeekOverlayEl?.remove();
+    this.clueBannerEl?.remove();
+    this.storyBannerEl?.remove();
+    this.guestbookOverlayEl?.remove();
+    this.holdRingShellEl?.remove();
+    if (this.hudRoot && this.hudRoot.parentElement) {
+      this.hudRoot.parentElement.removeChild(this.hudRoot);
+    }
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  private startPlayableRun(): void {
+    this.sound.unlock();
+    this.missions.reset();
+    this.suspicion.reset();
+    this.emotes.reset();
+    this.ai.reset();
+    this.eventDirector.reset();
+    this.vfx.resetAllSparkles();
+    this.gameState.startNewRun();
+
+    this.playerPos.copy(this.spawnPoint);
+    this.playerRotY = this.spawnRotY;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerAnimator.setState('idle');
+    this.caughtFocusPos = null;
+    this.prevDetectingWo = false;
+    this.recentEmoteBlunderTimer = 0;
+    this.lastPlayerSprinting = false;
+    this.activeHidingSpot = null;
+    this.hideCaught = false;
+    this.hidePeekYawOffset = 0;
+    this.blackoutTimer = 0;
+    this.fuseCooldown = 0;
+    this.organRemixTimer = 0;
+    this.organRemixCooldown = 0;
+    this.sound.setRemixMode(false);
+    this.guestbookCleared = false;
+    this.gateWarningTriggered = false;
+    this.guestbookModalOpen = false;
+    this.guestbookOverlayEl?.classList.remove('open');
+    this.holdTargetPickup = null;
+    this.holdProgress = 0;
+    this.holdRustleAccum = 0;
+    this.activeNoisePos = null;
+    this.buffetInteractCooldown = 0;
+    this.holdRingShellEl?.classList.remove('open');
+    if (this.lockdownBarrierMesh) this.lockdownBarrierMesh.visible = false;
+    if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
+    this.prevPlayerZ = this.spawnPoint.z;
+    this.lastPlayerInWoCone = false;
+    this.discoveredClues.clear();
+    this.applyBlackoutAtmosphere(false);
+    this.hidePeekOverlayEl?.classList.remove('open');
+    this.clueBannerEl?.classList.remove('open');
+    this.clueBannerTimer = 0;
+
+    if (this.equippedMesh) {
+      this.playerRig.heldItemSocket.remove(this.equippedMesh);
+      this.equippedMesh = null;
+    }
+    this.equippedItemType = 'none';
+    const badge = this.playerRig.torso.getObjectByName('budi_disguise_badge');
+    if (badge) {
+      this.playerRig.torso.remove(badge);
+    }
+
+    for (let i = 0; i < this.builtMap.pickups.length; i++) {
+      const p = this.builtMap.pickups[i];
+      p.collected = false;
+      p.mesh.visible = true;
+      p.halo.visible = true;
+    }
+
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      this.ambientNpcs[i].navigator.reset();
+    }
+
+    this.missionWidgetEl?.classList.remove('expanded');
+    this.mainMenu.hide();
+    this.setGameplayHudVisible(true);
+    this.input.setVisible(true);
+    this.input.setEnabled(true);
+
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.playerRig.setBodyVisible(!isFps);
+    this.input.setCameraModeLabel(this.cameraController.getMode());
+    if (this.crosshairEl) {
+      this.crosshairEl.style.display = isFps ? 'block' : 'none';
+    }
+    this.cameraController.snapTo(this.playerPos, this.spawnRotY);
+
+    this.refreshHudStaticLabels();
+    this.refreshMissionHud();
+    this.showActBanner(1);
+    this.showToast(i18nStore.t().toastStart);
+  }
+
+  /**
+   * Act Checkpoint System: Restores player smoothly to the beginning of the current Act
+   * (Act 2, 3, or 4) without forcing a full replay from zero!
+   */
+  private retryFromActCheckpoint(act: CampaignAct): void {
+    if (act <= 1) {
+      this.startPlayableRun();
+      return;
+    }
+
+    this.sound.unlock();
+    this.missions.restoreActCheckpoint(act);
+    this.suspicion.reset();
+    this.suspicion.setValue(act === 4 ? 25 : 15);
+    this.emotes.reset();
+    this.ai.reset();
+    this.eventDirector.reset();
+    this.vfx.resetAllSparkles();
+    this.gameState.resumeFromCheckpoint();
+
+    // Clear active states
+    this.caughtFocusPos = null;
+    this.prevDetectingWo = false;
+    this.recentEmoteBlunderTimer = 0;
+    this.lastPlayerSprinting = false;
+    this.activeHidingSpot = null;
+    this.hideCaught = false;
+    this.hidePeekYawOffset = 0;
+    this.blackoutTimer = 0;
+    this.fuseCooldown = 0;
+    this.organRemixTimer = 0;
+    this.organRemixCooldown = 0;
+    this.sound.setRemixMode(false);
+    this.guestbookCleared = true;
+    this.gateWarningTriggered = true;
+    this.guestbookModalOpen = false;
+    this.guestbookOverlayEl?.classList.remove('open');
+    this.holdTargetPickup = null;
+    this.holdProgress = 0;
+    this.activeNoisePos = null;
+    this.holdRingShellEl?.classList.remove('open');
+    this.applyBlackoutAtmosphere(false);
+    this.hidePeekOverlayEl?.classList.remove('open');
+    this.clueBannerEl?.classList.remove('open');
+    if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
+
+    // Reset equipped prop & badge, then re-equip items owned at this Act checkpoint
+    if (this.equippedMesh) {
+      this.playerRig.heldItemSocket.remove(this.equippedMesh);
+      this.equippedMesh = null;
+    }
+    this.equippedItemType = 'none';
+    const oldBadge = this.playerRig.torso.getObjectByName('budi_disguise_badge');
+    if (oldBadge) this.playerRig.torso.remove(oldBadge);
+
+    for (let i = 0; i < this.builtMap.pickups.length; i++) {
+      const p = this.builtMap.pickups[i];
+      const shouldBeCollected =
+        (act >= 3 && (p.config.id === 'pickup_kresek_loot' || p.config.id === 'pickup_nametag_panitia')) ||
+        (act >= 4 && p.config.id === 'pickup_zuppa_vip_1');
+      p.collected = shouldBeCollected;
+      p.mesh.visible = !shouldBeCollected;
+      p.halo.visible = !shouldBeCollected;
+      this.vfx.setSparkleActive(p.config.id, !shouldBeCollected);
+    }
+
+    if (act >= 3) {
+      this.attachDisguiseBadgeToChest();
+      this.ai.activateDikaWildcard();
+    }
+    if (act >= 4) {
+      this.equipHandheldProp('zuppa_soup');
+    }
+    if (this.lockdownBarrierMesh) {
+      this.lockdownBarrierMesh.visible = this.missions.isLockdownActive();
+    }
+
+    // Spawn Budi at a safe strategic spot for the restored Act!
+    if (act === 2) {
+      this.playerPos.set(0, 0, 7.6);
+      this.playerRotY = Math.PI;
+    } else if (act === 3) {
+      this.playerPos.set(7.8, 0, -3.6);
+      this.playerRotY = Math.PI / 2;
+    } else {
+      this.playerPos.set(9.2, 0, -3.6);
+      this.playerRotY = -Math.PI / 2;
+    }
+    this.prevPlayerZ = this.playerPos.z;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerAnimator.setState('idle');
+
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.playerRig.setBodyVisible(!isFps);
+    this.cameraController.snapTo(this.playerPos, this.playerRotY);
+    this.setGameplayHudVisible(true);
+    this.input.setVisible(true);
+    this.input.setEnabled(true);
+
+    this.refreshHudStaticLabels();
+    this.refreshMissionHud();
+    this.showActBanner(act);
+    this.showToast(i18nStore.t().toastCheckpointLoaded(act));
+  }
+
+  private buildDynamicCampaignVisuals(): void {
+    // 1. Act 4 Red Lockdown Barrier sealing the Front Gate (x: -2.8..2.8, z: 10.5)
+    const barrier = new THREE.Group();
+    barrier.position.set(0, 0, 10.5);
+
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xff2f2f,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const wallPlane = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 2.5), beamMat);
+    wallPlane.position.y = 1.25;
+    barrier.add(wallPlane);
+
+    const barMat = new THREE.MeshBasicMaterial({ color: 0xff5a4a });
+    for (const by of [0.65, 1.35, 2.05]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(5.55, 0.1, 0.12), barMat);
+      bar.position.y = by;
+      barrier.add(bar);
+    }
+
+    barrier.visible = false;
+    this.scene.add(barrier);
+    this.lockdownBarrierMesh = barrier;
+
+    // 2. Dramatic Golden Spotlight cone at Pelaminan for Ending 3 ("Ikhlasin Mantan — Viral")
+    const vGeo = new THREE.CylinderGeometry(0.55, 2.9, 6.4, 22, 1, true);
+    const vMat = new THREE.MeshBasicMaterial({
+      color: 0xffe478,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const vCone = new THREE.Mesh(vGeo, vMat);
+    vCone.position.set(0, 3.2, -13.6);
+    vCone.visible = false;
+    this.scene.add(vCone);
+    this.viralSpotlightMesh = vCone;
+  }
+
+  private returnToMainMenu(): void {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.exitMultiplayerMode(true);
+    this.mpLobby.hide();
+    this.mpLobby.hideResult();
+    this.gameState.enterMenu();
+    this.missions.reset();
+    this.suspicion.reset();
+    this.emotes.reset();
+    this.ai.reset();
+    this.eventDirector.reset();
+    this.vfx.resetAllSparkles();
+    this.activeHidingSpot = null;
+    this.hideCaught = false;
+    this.blackoutTimer = 0;
+    this.fuseCooldown = 0;
+    this.organRemixTimer = 0;
+    this.organRemixCooldown = 0;
+    this.sound.setRemixMode(false);
+    this.guestbookModalOpen = false;
+    this.guestbookOverlayEl?.classList.remove('open');
+    this.holdTargetPickup = null;
+    this.holdProgress = 0;
+    this.holdRingShellEl?.classList.remove('open');
+    this.storyBannerEl?.classList.remove('open');
+    if (this.lockdownBarrierMesh) this.lockdownBarrierMesh.visible = false;
+    if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
+    this.applyBlackoutAtmosphere(false);
+    this.hidePeekOverlayEl?.classList.remove('open');
+    this.clueBannerEl?.classList.remove('open');
+    this.positionBudiForMenuShowcase();
+    this.viewModel.root.visible = false;
+    this.setGameplayHudVisible(false);
+    this.input.setVisible(false);
+    this.mainMenu.show();
+  }
+
+  private handleSecondChance(): void {
+    const tr = i18nStore.t();
+    this.suspicion.setValue(35);
+    this.ai.pushEnemiesBackFromPlayer(this.playerPos);
+    this.caughtFocusPos = null;
+    this.gameState.resumeFromSecondChance();
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.playerRig.setBodyVisible(!isFps);
+    this.cameraController.snapTo(this.playerPos, this.playerRotY);
+    this.emotes.spawnBubble(tr.bubbleSecondChance, 'good', this.playerRig.root, 2.6);
+    this.vfx.spawnComicPopup(tr.comicCalm(-65), 'good', this.playerPos);
+    this.showToast(tr.toastSecondChance);
+  }
+
+  private setGameplayHudVisible(visible: boolean): void {
+    if (this.hudRoot) {
+      this.hudRoot.style.display = visible ? 'block' : 'none';
+    }
+  }
+
+  private update(dt: number): void {
+    this.elapsed += dt;
+    if (this.recentEmoteBlunderTimer > 0) {
+      this.recentEmoteBlunderTimer = Math.max(0, this.recentEmoteBlunderTimer - dt);
+    }
+
+    if (this.mpModeActive) {
+      this.updateMultiplayerFrame(dt);
+      return;
+    }
+
+    const phase = this.gameState.getPhase();
+    const isMenu = phase === 'menu' || this.prologue.isActive();
+    const isQte = this.ai.isQteActive() || this.guestbookModalOpen;
+    const isPlaying = phase === 'playing' && !this.prologue.isActive();
+    const worldDt = isQte ? dt * 0.1 : dt;
+
+    // Tick Fuse Box Blackout, Organ Tunggal Koplo Remix, Story Banner & Clue timers
+    if (isPlaying) {
+      if (this.fuseCooldown > 0) {
+        this.fuseCooldown = Math.max(0, this.fuseCooldown - worldDt);
+      }
+      if (this.blackoutTimer > 0) {
+        this.blackoutTimer = Math.max(0, this.blackoutTimer - worldDt);
+        // Subtle emergency string-light flicker during Blackout!
+        const flicker = Math.sin(this.elapsed * 26.0) > 0.72 ? 0.55 : 0.16;
+        this.hallGlow.intensity = flicker;
+        if (this.blackoutTimer === 0) {
+          this.applyBlackoutAtmosphere(false);
+          this.sound.playPowerRestore();
+          this.showToast(i18nStore.t().toastBlackoutEnd);
+        }
+      }
+      if (this.organRemixCooldown > 0) {
+        this.organRemixCooldown = Math.max(0, this.organRemixCooldown - worldDt);
+      }
+      if (this.buffetInteractCooldown > 0) {
+        this.buffetInteractCooldown = Math.max(0, this.buffetInteractCooldown - worldDt);
+      }
+      if (this.organRemixTimer > 0) {
+        this.organRemixTimer = Math.max(0, this.organRemixTimer - worldDt);
+        if (this.organRemixTimer === 0) {
+          this.sound.setRemixMode(false);
+        }
+      }
+      if (this.clueBannerTimer > 0) {
+        this.clueBannerTimer = Math.max(0, this.clueBannerTimer - dt);
+        if (this.clueBannerTimer === 0) {
+          this.clueBannerEl?.classList.remove('open');
+        }
+      }
+      if (this.storyBannerTimer > 0) {
+        this.storyBannerTimer = Math.max(0, this.storyBannerTimer - dt);
+        if (this.storyBannerTimer === 0) {
+          this.storyBannerEl?.classList.remove('open');
+        }
+      }
+    }
+
+    // Update Live Wedding MC Director Chaos Events (Acts 2-4)
+    this.eventDirector.update(
+      dt,
+      this.elapsed,
+      this.missions.getCurrentAct(),
+      isPlaying,
+      isQte,
+      this.playerPos,
+      this.activeHidingSpot !== null,
+    );
+
+    // Sync Act 4 Red Lockdown Gate Barrier visual
+    if (this.lockdownBarrierMesh) {
+      this.lockdownBarrierMesh.visible = this.missions.isLockdownActive();
+    }
+
+    this.input.setEnabled(isPlaying && !isQte);
+
+    const look = this.input.consumeLookDelta();
+    this.lastLookDeltaYaw = look.deltaYaw;
+    this.lastLookDeltaPitch = look.deltaPitch;
+    if (isPlaying && !isQte && (look.deltaYaw !== 0 || look.deltaPitch !== 0)) {
+      if (this.activeHidingSpot) {
+        this.hidePeekYawOffset = THREE.MathUtils.clamp(
+          this.hidePeekYawOffset + look.deltaYaw,
+          -0.78,
+          0.78,
+        );
+      } else {
+        this.cameraController.addLookDelta(look.deltaYaw, look.deltaPitch);
+      }
+    }
+
+    this.stateSync.step(worldDt);
+    this.gameState.update(dt, isQte);
+    this.emotes.update(dt);
+    this.weddingCouple.update(this.elapsed);
+
+    this.syncNeighborsPool();
+
+    const playerAlertBoost =
+      isPlaying &&
+      (this.lastPlayerSprinting ||
+        this.missions.isCarryingZuppa() ||
+        this.recentEmoteBlunderTimer > 0 ||
+        this.suspicion.getValue() >= 60);
+
+    // 1. Update Ambient Guest Crowd
+    this.updateAmbientNpcs(worldDt, isPlaying, playerAlertBoost);
+
+    // 2. Update Enemy AI (WO Staff + Ibu Kepo)
+    const move = this.input.getMovement();
+    // Update Tactile 3.0s Hold-to-Pack (Tupperware) / Scoop (Zuppa Soup Emas) Micro-Interaction!
+    const isHoldingLootNow = this.updateHoldMicroInteraction(worldDt, isPlaying && !isQte, move);
+
+    const isEatingNow =
+      isPlaying &&
+      !isQte &&
+      !this.activeHidingSpot &&
+      !isHoldingLootNow &&
+      this.missions.canEatPlate() &&
+      this.input.isInteractHeld() &&
+      Math.hypot(move.moveX, move.moveZ) < 0.12;
+
+    const aiOut = this.ai.update({
+      dt,
+      elapsed: this.elapsed,
+      playerPos: this.playerPos,
+      playerEyeHeight: 1.15,
+      playerAlertBoost,
+      woHighAlert: this.missions.isWoHighAlert(),
+      suspicion: this.suspicion.getValue(),
+      hasNameTag: this.missions.hasDisguiseTag(),
+      playerFakeCalling: this.emotes.isFakeCalling(),
+      playerActivelyEating: isEatingNow,
+      playerHidden: this.activeHidingSpot !== null,
+      hideCaught: this.hideCaught,
+      isBlackoutActive: this.blackoutTimer > 0,
+      organRemixActive: this.organRemixTimer > 0,
+      mcBuffetInspection: this.eventDirector.isBuffetInspectionActive(),
+      noisePos: this.activeNoisePos,
+      isQteActive: isQte,
+      isMatchEnded: !isPlaying,
+      neighbors: this.neighborsPool,
+    });
+    this.lastPlayerInWoCone = aiOut.playerInWoVisionCone || aiOut.dikaSpottedPlayer;
+
+    if (isPlaying && aiOut.playerInWoVisionCone && !this.prevDetectingWo && !isEatingNow) {
+      this.sound.playAlert();
+    }
+    this.prevDetectingWo = aiOut.playerInWoVisionCone;
+
+    if (aiOut.triggeredQte) {
+      this.sound.playAlert();
+    }
+
+    // 3. Update Player Budi
+    let isMovingNow = false;
+    let isSprintingNow = false;
+
+    if (isPlaying) {
+      const res = this.updatePlayer(worldDt, isEatingNow, aiOut);
+      isMovingNow = res.isMoving;
+      isSprintingNow = res.isSprinting;
+      this.lastPlayerSprinting = isSprintingNow;
+    } else if (isMenu) {
+      // Budi sweats nervously near the buffet, alternating nervous fanning & side-eye glances!
+      const nervCycle = Math.floor(this.elapsed * 0.35) % 2 === 0;
+      this.playerAnimator.setState(nervCycle ? 'fan' : 'idle');
+      this.playerAnimator.setHeadLookTarget(Math.sin(this.elapsed * 1.4) * 0.65, -0.04, 0.85, 5.0);
+      this.playerAnimator.update(dt);
+    } else if (phase === 'caught_cinematic') {
+      this.playerAnimator.setState('panic');
+      this.playerAnimator.update(dt);
+    } else if (phase === 'viral_cinematic') {
+      this.playerAnimator.setState('pose');
+      this.playerAnimator.update(dt * 0.45);
+    } else {
+      this.playerAnimator.setState(phase === 'lose' ? 'panic' : 'pose');
+      this.playerAnimator.update(dt);
+    }
+
+    // 4. Procedural continuous sound
+    this.sound.updateContinuous(
+      dt,
+      isPlaying && !isQte && isMovingNow,
+      isSprintingNow,
+      isEatingNow,
+      isPlaying ? this.suspicion.getValue() : 0,
+    );
+
+    const isFpsGameplay = isPlaying && this.cameraController.getMode() === 'fps';
+
+    // 5. Animate venue floor rings, pickups, & 3D VFX (show sweat drops on Budi during Menu too!)
+    this.builtMap.update(worldDt, this.elapsed);
+    this.vfx.update(
+      dt,
+      this.elapsed,
+      this.playerPos,
+      isMenu ? 72 : isPlaying ? this.suspicion.getValue() : 0,
+      isPlaying && aiOut.playerInWoVisionCone && !isEatingNow ? aiOut.detectingWoPos : null,
+      isFpsGameplay,
+    );
+
+    // 6. Camera & First-Person Hand Viewmodel Update
+    if (isMenu) {
+      // FIXED MAIN MENU CAMERA: Unobstructed lively framing inside open central Aula Utama!
+      // Shows Pelaminan + waving Bride & Groom, seated & strolling guests, and nervous Budi peeking near Buffet — ZERO pillars blocking!
+      if (this.camera.fov !== 56) {
+        this.camera.fov = 56;
+        this.camera.updateProjectionMatrix();
+      }
+      const camX = -1.6 + Math.sin(this.elapsed * 0.22) * 1.35;
+      const camZ = 4.6 + Math.cos(this.elapsed * 0.18) * 0.75;
+      const camY = 2.38 + Math.sin(this.elapsed * 0.42) * 0.1;
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.lookAt(-1.4, 1.32, -9.8);
+      this.sunLight.position.set(6, 16, 8);
+      this.sunLight.target.position.set(-1.5, 0, -6);
+      this.viewModel.root.visible = false;
+    } else if (isPlaying && this.activeHidingSpot) {
+      // FPS Peek-Through View from inside Portable Toilet / Ruang Ganti / Floral Screen!
+      const spot = this.activeHidingSpot;
+      const peekYaw = spot.rotationY + this.hidePeekYawOffset;
+      const sinP = Math.sin(peekYaw);
+      const cosP = Math.cos(peekYaw);
+      const eyeX = spot.position.x + Math.sin(spot.rotationY) * 0.34;
+      const eyeZ = spot.position.z + Math.cos(spot.rotationY) * 0.34;
+      const eyeY = 1.24 + Math.sin(this.elapsed * 2.6) * 0.014;
+      this.camera.position.set(eyeX, eyeY, eyeZ);
+      this.camera.lookAt(eyeX + sinP * 6.0, 1.18, eyeZ + cosP * 6.0);
+      this.viewModel.root.visible = false;
+      this.playerRig.setBodyVisible(false);
+    } else if (phase === 'viral_cinematic') {
+      // Dramatic slow-mo golden spotlight cutscene orbiting Budi saluting Rina & Sultan Kevin at Pelaminan!
+      this.playerRig.setBodyVisible(true);
+      this.viewModel.root.visible = false;
+      const ang = Math.sin(this.elapsed * 0.65) * 0.55;
+      this.camera.position.set(Math.sin(ang) * 4.4, 2.25, -13.4 + Math.cos(ang) * 4.4);
+      this.camera.lookAt(0, 1.35, -14.8);
+    } else if (phase === 'caught_cinematic' && this.caughtFocusPos) {
+      this.playerRig.setBodyVisible(true);
+      this.viewModel.root.visible = false;
+      this.cineMidScratch.copy(this.playerPos).lerp(this.caughtFocusPos, 0.45);
+      this.cineOffsetScratch.set(
+        this.cineMidScratch.x + 2.6,
+        2.6,
+        this.cineMidScratch.z + 3.4,
+      );
+      this.camera.position.lerp(this.cineOffsetScratch, 1 - Math.exp(-5.0 * dt));
+      this.camera.lookAt(this.cineMidScratch.x, 1.0, this.cineMidScratch.z);
+    } else {
+      const isNodding = this.playerAnimator.getState() === 'nod';
+      this.cameraController.update({
+        dt,
+        elapsed: this.elapsed,
+        targetPos: this.playerPos,
+        velocityX: this.playerVelX,
+        velocityZ: this.playerVelZ,
+        suspicion: isPlaying ? this.suspicion.getValue() : 0,
+        isSprinting: isSprintingNow,
+        isNodding,
+      });
+
+      this.viewModel.update({
+        dt,
+        elapsed: this.elapsed,
+        visible: isFpsGameplay,
+        heldItem: this.equippedItemType,
+        animState: this.playerAnimator.getState(),
+        isEating: isEatingNow,
+        moveSpeedNorm: Math.hypot(this.playerVelX, this.playerVelZ) / 4.2,
+        suspicion: this.suspicion.getValue(),
+        lookDeltaYaw: this.lastLookDeltaYaw,
+        lookDeltaPitch: this.lastLookDeltaPitch,
+      });
+
+      this.sunLight.position.set(this.playerPos.x + 8.5, 15, this.playerPos.z + 9.5);
+      this.sunLight.target.position.set(this.playerPos.x, 0, this.playerPos.z);
+    }
+
+    // 7. Update Interactive Context, Live Directional Compass & Telemetry during gameplay
+    if (!isMenu) {
+      this.updateInteractiveContext(dt, isEatingNow);
+      this.updateDirectionalCompass();
+      this.updateTelemetry(dt);
+    }
+  }
+
+  private updateDirectionalCompass(): void {
+    if (!this.compassArrowEl) return;
+    const target = this.objectiveCoords[this.currentPriorityId];
+    if (!target) return;
+
+    const dx = target.x - this.playerPos.x;
+    const dz = target.z - this.playerPos.z;
+    const targetAngle = Math.atan2(dx, dz);
+    let relRad = this.cameraController.getYaw() - targetAngle;
+    while (relRad > Math.PI) relRad -= Math.PI * 2;
+    while (relRad < -Math.PI) relRad += Math.PI * 2;
+
+    const deg = Math.round((relRad * 180) / Math.PI);
+    if (this.lastCompassDeg !== deg) {
+      this.lastCompassDeg = deg;
+      this.compassArrowEl.style.transform = `rotate(${deg}deg)`;
+    }
+  }
+
+  private updatePlayer(
+    dt: number,
+    isActivelyEating: boolean,
+    aiOut: ReturnType<AISystem['update']>,
+  ): { isMoving: boolean; isSprinting: boolean } {
+    // While hiding inside a Hiding Spot: Budi stays concealed, drops suspicion fast (-18%/s), and watches patrols!
+    if (this.activeHidingSpot) {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+      this.suspicion.update({
+        dt,
+        isSprintingNearNpc: false,
+        inWoVisionCone: this.hideCaught && aiOut.playerInWoVisionCone,
+        inVipZone: false,
+        hasNameTag: this.missions.hasDisguiseTag(),
+        carryingZuppa: this.missions.isCarryingZuppa(),
+        isActivelyEating: false,
+        hasSirupShield: this.missions.hasSirupShield(),
+        isWalkingNormally: false,
+        hasCoolDownBuff: this.emotes.hasCoolDownBuff(),
+        isHiddenSafely: !this.hideCaught,
+      });
+
+      if (this.suspicion.isMaxed()) {
+        this.exitHidingSpot(false);
+        if (document.pointerLockElement) document.exitPointerLock();
+        this.sound.playWhistleBlast();
+        this.caughtFocusPos = this.ai.triggerWhistleCatch(this.playerPos);
+        this.cameraController.triggerShake(0.28, 0.45);
+        this.gameState.triggerCaughtCinematic({
+          elapsedSeconds: this.gameState.getElapsedSeconds(),
+          finalSuspicion: 100,
+          peakSuspicion: 100,
+          hasNameTag: this.missions.hasDisguiseTag(),
+          currentAct: this.missions.getCurrentAct(),
+        });
+      }
+      return { isMoving: false, isSprinting: false };
+    }
+
+    const move = this.input.getMovement();
+    const mag = Math.hypot(move.moveX, move.moveZ);
+    const isMoving = mag > 0.08 && !isActivelyEating;
+
+    const camYaw = this.cameraController.getYaw();
+    const sinY = Math.sin(camYaw);
+    const cosY = Math.cos(camYaw);
+    const forwardInput = -move.moveZ;
+    const rightInput = move.moveX;
+    const worldDirX = sinY * forwardInput - cosY * rightInput;
+    const worldDirZ = cosY * forwardInput + sinY * rightInput;
+
+    let baseSpeed = move.sprint ? 6.4 : 4.2;
+    if (this.emotes.isFakeCalling()) {
+      baseSpeed = Math.min(baseSpeed, 2.85);
+    }
+    const maxSpeed = baseSpeed * this.missions.getMovementSpeedMultiplier();
+
+    const targetVx = isMoving ? worldDirX * maxSpeed : 0;
+    const targetVz = isMoving ? worldDirZ * maxSpeed : 0;
+
+    const accel = 1 - Math.exp(-15 * dt);
+    this.playerVelX = THREE.MathUtils.lerp(this.playerVelX, targetVx, accel);
+    this.playerVelZ = THREE.MathUtils.lerp(this.playerVelZ, targetVz, accel);
+
+    const nextX = this.playerPos.x + this.playerVelX * dt;
+    const nextZ = this.playerPos.z + this.playerVelZ * dt;
+
+    const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
+    this.playerPos.x = resolved.x;
+    this.playerPos.z = resolved.z;
+
+    // Act 4 Physical Front Gate Lockdown Barrier: blocks leaving through Front Gate until Big Distraction clears it!
+    if (this.missions.isLockdownActive() && Math.abs(this.playerPos.x) < 3.0 && this.playerPos.z > 9.95) {
+      this.playerPos.z = 9.95;
+    }
+
+    // Zone 1 -> Act 2 Infiltration check: sneaking inside past z <= 9.6 (e.g. Side Garden Gap!) clears Act 1!
+    if (this.missions.getCurrentAct() === 1 && this.playerPos.z <= 9.6) {
+      if (this.missions.markInfiltrated()) {
+        this.sound.playBuffPositive();
+        this.refreshMissionHud();
+        this.showActBanner(2);
+        this.showToast(i18nStore.t().toastAct1Done);
+      }
+    }
+
+    // Act 2/3 Plot Twist Trigger: Approaching Pelaminan or entering VIP Lounge reveals "RINA & SULTAN KEVIN"!
+    if (
+      !this.missions.isPlotTwistDiscovered() &&
+      this.missions.getCurrentAct() >= 2 &&
+      ((this.playerPos.z <= -11.5 && Math.abs(this.playerPos.x) <= 6.2) || this.playerPos.x >= 13.4)
+    ) {
+      this.triggerExGirlfriendTwist();
+    }
+
+    // Zone 1 Entry Gate Enforcement: must either bluff at Reception Guestbook OR sneak via Side Garden Gap!
+    if (
+      this.missions.getCurrentAct() === 1 &&
+      !this.guestbookCleared &&
+      !this.missions.hasDisguiseTag() &&
+      Math.abs(this.playerPos.x) < 2.95 &&
+      this.prevPlayerZ >= 10.62 &&
+      this.playerPos.z < 10.62
+    ) {
+      this.playerPos.z = 10.65;
+      if (!this.gateWarningTriggered) {
+        this.gateWarningTriggered = true;
+        const tr = i18nStore.t();
+        this.sound.playUiClick();
+        this.emotes.spawnBubble(tr.bubbleGateCheck, 'warn', this.receptionPos, 3.0);
+        this.showToast(tr.toastStart, 'default');
+      }
+    }
+    this.prevPlayerZ = this.playerPos.z;
+
+    if (this.cameraController.getMode() === 'fps') {
+      if (isMoving) this.emotes.clearTransientOnMove();
+      this.playerRotY = camYaw;
+    } else if (isMoving) {
+      this.emotes.clearTransientOnMove();
+      const targetRot = Math.atan2(worldDirX, worldDirZ);
+      let deltaAngle = targetRot - this.playerRotY;
+      while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+      while (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
+      this.playerRotY += deltaAngle * (1 - Math.exp(-14 * dt));
+    }
+
+    const emoteOverride = this.emotes.getActiveAnimationOverride(isMoving);
+    const inStealthWing =
+      this.currentZone?.kind === 'kitchen_back' ||
+      this.currentZone?.kind === 'wo_locker' ||
+      (this.currentZone?.kind === 'vip_zuppa' && !this.missions.hasDisguiseTag());
+    if (isActivelyEating) {
+      this.playerAnimator.setState('eat');
+    } else if (emoteOverride) {
+      this.playerAnimator.setState(emoteOverride);
+    } else if (isMoving) {
+      if (move.sprint) {
+        this.playerAnimator.setState('panic');
+      } else if (inStealthWing || mag < 0.55) {
+        this.playerAnimator.setState('sneak');
+      } else {
+        this.playerAnimator.setState('walk');
+      }
+    } else {
+      this.playerAnimator.setState('idle');
+    }
+
+    const isWalkingNormally = isMoving && !move.sprint;
+    this.missions.update(dt, isActivelyEating, isWalkingNormally);
+
+    const isSprinting = isMoving && move.sprint;
+    let sprintingNearNpc = false;
+    if (isSprinting) {
+      for (let i = 0; i < this.ambientNpcs.length; i++) {
+        if (this.ambientNpcs[i].rig.root.position.distanceToSquared(this.playerPos) <= 36.0) {
+          sprintingNearNpc = true;
+          break;
+        }
+      }
+      if (!sprintingNearNpc) {
+        for (let i = 0; i < aiOut.allAgentPositions.length; i++) {
+          if (aiOut.allAgentPositions[i].pos.distanceToSquared(this.playerPos) <= 36.0) {
+            sprintingNearNpc = true;
+            break;
+          }
+        }
+      }
+    }
+
+    this.suspicion.update({
+      dt,
+      isSprintingNearNpc: sprintingNearNpc,
+      inWoVisionCone: aiOut.playerInWoVisionCone,
+      inVipZone: this.currentZone?.kind === 'vip_zuppa',
+      hasNameTag: this.missions.hasDisguiseTag(),
+      carryingZuppa: this.missions.isCarryingZuppa(),
+      isActivelyEating,
+      hasSirupShield: this.missions.hasSirupShield(),
+      isWalkingNormally,
+      hasCoolDownBuff: this.emotes.hasCoolDownBuff(),
+      dikaSpotted: aiOut.dikaSpottedPlayer,
+    });
+
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerAnimator.setHeadLookTarget(0, 0, 0);
+    this.playerAnimator.update(dt);
+
+    if (this.suspicion.isMaxed()) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.sound.playWhistleBlast();
+      this.caughtFocusPos = this.ai.triggerWhistleCatch(this.playerPos);
+      this.cameraController.triggerShake(0.28, 0.45);
+      this.gameState.triggerCaughtCinematic({
+        elapsedSeconds: this.gameState.getElapsedSeconds(),
+        finalSuspicion: 100,
+        peakSuspicion: 100,
+        hasNameTag: this.missions.hasDisguiseTag(),
+        currentAct: this.missions.getCurrentAct(),
+      });
+      return { isMoving: false, isSprinting: false };
+    }
+
+    // Act 4 Escape check: Escape through Gapura Janur OR Side Service Exit (Side Garden Gap)!
+    if (this.missions.canEscapeNow()) {
+      const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+      const atFrontGate =
+        gateZone?.markerPosition !== undefined && this.distanceTo(gateZone.markerPosition) <= 1.85;
+      const atSideExit = this.playerPos.distanceTo(this.sideExitPos) <= 1.95;
+      if (atFrontGate || atSideExit) {
+        this.completeEscape();
+        return { isMoving: false, isSprinting: false };
+      }
+    }
+
+    this.stateSync.patchEntity(this.playerId, {
+      position: { x: this.playerPos.x, y: 0, z: this.playerPos.z },
+      rotationY: this.playerRotY,
+      velocity: { x: this.playerVelX, y: 0, z: this.playerVelZ },
+      animation: this.playerAnimator.getState(),
+      suspicion: this.suspicion.getValue(),
+      isDisguised: this.missions.hasDisguiseTag(),
+    });
+
+    return { isMoving, isSprinting };
+  }
+
+  private updateAmbientNpcs(dt: number, isPlaying: boolean, playerAlertBoost: boolean): void {
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      const npc = this.ambientNpcs[i];
+      const pos = npc.rig.root.position;
+
+      let staringAtBudi = false;
+      if (isPlaying) {
+        staringAtBudi = npc.animator.updateEyeContact(
+          this.playerPos,
+          1.15,
+          6.0,
+          playerAlertBoost,
+        );
+      } else {
+        npc.animator.setHeadLookTarget(0, 0, 0);
+      }
+
+      if (npc.seated) {
+        npc.waitTimer -= dt;
+        if (npc.waitTimer <= 0) {
+          npc.waitTimer = 5.0 + ((i * 1.9) % 4.5);
+          npc.idleAnim =
+            SEATED_IDLE_POOL[(Math.floor(this.elapsed) + i) % SEATED_IDLE_POOL.length];
+        }
+        npc.animator.setState(staringAtBudi && playerAlertBoost ? 'idle' : npc.idleAnim);
+      } else if (npc.waypoints.length >= 2) {
+        // MC Event A: During Sesi Foto Bareng, strolling guests flock toward Pelaminan!
+        const photoActive = this.eventDirector.isPhotoSessionActive();
+        if (!photoActive && npc.waitTimer > 0) {
+          npc.waitTimer -= dt;
+          npc.animator.setState(staringAtBudi && playerAlertBoost ? 'idle' : npc.idleAnim);
+        } else {
+          const wp = npc.waypoints[npc.currentWaypoint];
+          const targetX = photoActive ? -2.4 + (i % 3) * 2.4 : wp.x;
+          const targetZ = photoActive ? -12.4 : wp.z;
+          const prevX = pos.x;
+          const prevZ = pos.z;
+          const status = npc.navigator.computeSteering(
+            this.pathfinder,
+            npc.id,
+            pos.x,
+            pos.z,
+            targetX,
+            targetZ,
+            staringAtBudi && playerAlertBoost ? npc.moveSpeed * 0.45 : npc.moveSpeed,
+            dt,
+            this.neighborsPool,
+            this.steerVelScratch,
+            0.75,
+          );
+
+          if (status === 'arrived') {
+            if (photoActive) {
+              npc.animator.setState('pose');
+            } else {
+              npc.currentWaypoint = (npc.currentWaypoint + 1) % npc.waypoints.length;
+              npc.waitTimer = 2.0 + ((i * 1.3 + this.elapsed) % 2.4);
+              npc.idleAnim = AMBIENT_IDLE_POOL[(i + npc.currentWaypoint) % AMBIENT_IDLE_POOL.length];
+              npc.animator.setState(npc.idleAnim);
+            }
+          } else if (status === 'stuck') {
+            // 1.5s Stuck Watchdog: pick a different waypoint and nudge smoothly away from wall normal!
+            npc.currentWaypoint = (npc.currentWaypoint + 1) % npc.waypoints.length;
+            if (this.collision.getNearestWallNormal(pos.x, pos.z, this.wallNormalScratch)) {
+              const nudged = this.collision.resolveCircle(
+                pos.x + this.wallNormalScratch.x * 0.38,
+                pos.z + this.wallNormalScratch.z * 0.38,
+                0.36,
+                this.colScratch,
+              );
+              pos.x = nudged.x;
+              pos.z = nudged.z;
+            }
+            npc.waitTimer = 0.2;
+            npc.animator.setState('idle');
+          } else {
+            const res = this.collision.resolveCircle(
+              pos.x + this.steerVelScratch.x * dt,
+              pos.z + this.steerVelScratch.z * dt,
+              0.36,
+              this.colScratch,
+            );
+            pos.x = res.x;
+            pos.z = res.z;
+
+            // Rotation Deadzone: ONLY rotate when actual horizontal speed > 0.2m/s!
+            npc.rig.root.rotation.y = rotateNpcWithDeadzone(
+              npc.rig.root.rotation.y,
+              pos.x - prevX,
+              pos.z - prevZ,
+              dt,
+              8.0,
+            );
+            npc.animator.setState('walk');
+          }
+        }
+      } else {
+        npc.waitTimer -= dt;
+        if (npc.waitTimer <= 0) {
+          npc.waitTimer = 4.2 + ((i * 1.7) % 3.8);
+          const chatPool: AnimationState[] = ['nod', 'idle', 'fan', 'eat'];
+          npc.idleAnim = chatPool[(Math.floor(this.elapsed) + i) % chatPool.length];
+        }
+        npc.animator.setState(staringAtBudi && playerAlertBoost ? 'idle' : npc.idleAnim);
+      }
+
+      npc.animator.update(dt);
+    }
+  }
+
+  private updateInteractiveContext(dt: number, isEatingNow: boolean): void {
+    const tr = i18nStore.t();
+
+    let foundZone: MapZoneConfig | null = null;
+    for (let i = 0; i < this.mapConfig.zones.length; i++) {
+      const z = this.mapConfig.zones[i];
+      if (
+        this.playerPos.x >= z.bounds.minX &&
+        this.playerPos.x <= z.bounds.maxX &&
+        this.playerPos.z >= z.bounds.minZ &&
+        this.playerPos.z <= z.bounds.maxZ
+      ) {
+        foundZone = z;
+        break;
+      }
+    }
+    this.currentZone = foundZone;
+
+    if (this.zonePillEl) {
+      const zName = foundZone ? tr.zones[foundZone.id] ?? foundZone.label : tr.zoneDefault;
+      const zText = `📍 ${zName}`;
+      if (this.lastZoneText !== zText) {
+        this.lastZoneText = zText;
+        this.zonePillEl.textContent = zText;
+      }
+    }
+
+    let bestPickup: WorldPickupHandle | null = null;
+    let bestDistSq = 2.35 * 2.35;
+    for (let i = 0; i < this.builtMap.pickups.length; i++) {
+      const p = this.builtMap.pickups[i];
+      if (p.collected) continue;
+      const dx = p.config.position.x - this.playerPos.x;
+      const dz = p.config.position.z - this.playerPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestPickup = p;
+      }
+    }
+    this.nearestPickup = bestPickup;
+
+    // Detect nearest Hiding Spot (within 2.2m)
+    let bestHide: HidingSpotConfig | null = null;
+    if (this.mapConfig.hidingSpots && !this.activeHidingSpot) {
+      let bestHideSq = 2.2 * 2.2;
+      for (let i = 0; i < this.mapConfig.hidingSpots.length; i++) {
+        const hs = this.mapConfig.hidingSpots[i];
+        const dx = hs.position.x - this.playerPos.x;
+        const dz = hs.position.z - this.playerPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestHideSq) {
+          bestHideSq = dSq;
+          bestHide = hs;
+        }
+      }
+    }
+    this.nearestHidingSpot = bestHide;
+
+    // Detect nearest World Interactable (Fuse Box, Papan Foto Pre-Wed, Undangan VIP, Welcome Sign)
+    let bestInter: WorldInteractableConfig | null = null;
+    if (this.mapConfig.interactables && !this.activeHidingSpot) {
+      let bestInterSq = 2.4 * 2.4;
+      for (let i = 0; i < this.mapConfig.interactables.length; i++) {
+        const it = this.mapConfig.interactables[i];
+        const dx = it.position.x - this.playerPos.x;
+        const dz = it.position.z - this.playerPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestInterSq) {
+          bestInterSq = dSq;
+          bestInter = it;
+        }
+      }
+    }
+    this.nearestInteractable = bestInter;
+
+    // Detect Kang Parkir distraction range in Zone 1
+    const kpPos = this.ai.getKangParkirPosition();
+    this.nearKangParkir =
+      !this.activeHidingSpot &&
+      kpPos !== null &&
+      !this.ai.isKangParkirDistracted() &&
+      kpPos.distanceToSquared(this.playerPos) <= 2.65 * 2.65;
+
+    // Detect Organ Tunggal Koplo Remix prompt (Act 4 Big Distraction or anytime off cooldown!)
+    this.nearOrganStage =
+      !this.activeHidingSpot &&
+      this.organRemixCooldown <= 0.1 &&
+      this.playerPos.distanceToSquared(this.organStagePos) <= 3.1 * 3.1;
+
+    // Detect Ending 3 ("Ikhlasin Mantan — Viral") special prompt at Pelaminan while holding Golden Zuppa!
+    this.nearViralPelaminan =
+      !this.activeHidingSpot &&
+      this.missions.canTriggerViralExEnding() &&
+      this.playerPos.distanceToSquared(this.pelaminanPromptPos) <= 3.4 * 3.4;
+
+    const nearReception =
+      !this.activeHidingSpot &&
+      this.missions.hasAmplop() &&
+      this.playerPos.distanceToSquared(this.receptionPos) <= 2.55 * 2.55;
+    const nearEscape =
+      !this.activeHidingSpot &&
+      this.missions.canEscapeNow() &&
+      ((foundZone?.kind === 'entrance_gate' && this.distanceTo(foundZone.markerPosition) <= 2.6) ||
+        this.playerPos.distanceTo(this.sideExitPos) <= 2.4);
+
+    if (this.activeHidingSpot) {
+      this.input.setInteractContext(tr.interactUnhide, false);
+    } else if (this.nearViralPelaminan) {
+      this.input.setInteractContext(tr.interactSingGalau, false);
+    } else if (bestPickup) {
+      const needsHold =
+        bestPickup.config.itemType === 'kresek_loot' ||
+        bestPickup.config.itemType === 'zuppa_soup';
+      const isId = i18nStore.getLang() === 'id';
+      this.input.setInteractContext(
+        needsHold
+          ? bestPickup.config.itemType === 'zuppa_soup'
+            ? isId
+              ? 'Tahan Sendok!'
+              : 'Hold Scoop!'
+            : isId
+              ? 'Tahan Bungkus!'
+              : 'Hold Pack!'
+          : bestPickup.config.label.split(' ')[0] + '!',
+        needsHold,
+      );
+    } else if (this.nearOrganStage) {
+      this.input.setInteractContext(tr.interactOrganRemix, false);
+    } else if (bestInter) {
+      this.input.setInteractContext(
+        bestInter.kind === 'fuse_box' ? tr.interactFuseBox : tr.interactReadClue,
+        false,
+      );
+    } else if (bestHide) {
+      this.input.setInteractContext(tr.interactHide, false);
+    } else if (this.nearKangParkir) {
+      this.input.setInteractContext(tr.interactDistractParkir, false);
+    } else if (nearReception) {
+      this.input.setInteractContext(tr.interactDropAmplop, false);
+    } else if (nearEscape) {
+      this.input.setInteractContext(tr.interactEscape, false);
+    } else if (this.missions.canEatPlate()) {
+      this.input.setInteractContext(isEatingNow ? tr.interactEating : tr.interactEatHold, true);
+    } else {
+      this.input.setInteractContext(null, false);
+    }
+
+    this.input.updateEmoteCooldowns(
+      this.emotes.getCooldown('nod'),
+      this.emotes.getCooldown('phone'),
+      this.emotes.getCooldown('pose'),
+      this.emotes.getCooldown('fan'),
+      this.emotes.isFakeCalling(),
+      this.emotes.hasCoolDownBuff(),
+    );
+
+    // Update chunky Suspicion Meter + Reactive Expressive Budi Face Badge!
+    if (this.suspicionFillEl && this.suspicionTextEl && this.suspicionShellEl && this.budiMoodFaceEl) {
+      const pct = Math.round(this.suspicion.getValue());
+      if (this.lastSusPct !== pct) {
+        this.lastSusPct = pct;
+        this.suspicionFillEl.style.width = `${pct}%`;
+      }
+
+      const tier = pct >= 70 ? 'panic' : pct >= 40 ? 'sus' : 'cool';
+      if (this.lastMoodTier !== tier) {
+        this.lastMoodTier = tier;
+        this.suspicionShellEl.classList.toggle('state-sus', tier === 'sus');
+        this.suspicionShellEl.classList.toggle('state-panic', tier === 'panic');
+        this.budiMoodFaceEl.textContent = tier === 'panic' ? '😱' : tier === 'sus' ? '😅' : '😎';
+      }
+
+      const mood =
+        pct >= 70
+          ? tr.moodPanic
+          : pct >= 40
+            ? tr.moodSus
+            : this.missions.hasDisguiseTag()
+              ? tr.moodPanitia
+              : tr.moodCool;
+      const sText = `${mood} • ${pct}%`;
+      if (this.lastSusText !== sText) {
+        this.lastSusText = sText;
+        this.suspicionTextEl.textContent = sText;
+      }
+    }
+
+    this.refreshBuffChips(isEatingNow);
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0 && this.toastEl) {
+        this.toastEl.classList.remove('visible');
+      }
+    }
+  }
+
+  private handleInteractTap(): void {
+    if (this.mpModeActive) {
+      this.handleMultiplayerInteractTap();
+      return;
+    }
+    if (!this.gameState.isPlaying() || this.ai.isQteActive() || this.guestbookModalOpen) return;
+    const tr = i18nStore.t();
+
+    // 1. If currently inside a Hiding Spot, slip back out cleanly!
+    if (this.activeHidingSpot) {
+      this.exitHidingSpot(true);
+      return;
+    }
+
+    // 1b. Ending 3 ("Ikhlasin Mantan — Viral"): Special Pelaminan prompt while holding Golden Zuppa!
+    if (this.nearViralPelaminan) {
+      this.triggerViralExEnding();
+      return;
+    }
+
+    // 2. World Pickups (Tupperware & Golden Zuppa require 3.0s Hold-to-Pack/Scoop!)
+    if (this.nearestPickup && !this.nearestPickup.collected) {
+      const p = this.nearestPickup;
+      const id = p.config.id;
+      const itemType = p.config.itemType;
+
+      if (itemType === 'kresek_loot' || itemType === 'zuppa_soup') {
+        this.showToast(itemType === 'zuppa_soup' ? tr.holdScoopLabel : tr.holdPackLabel);
+        return;
+      }
+
+      const isRefillableBuffet = itemType === 'food_plate' || itemType === 'sirup_glass';
+      if (isRefillableBuffet) {
+        if (this.buffetInteractCooldown > 0.05) {
+          this.sound.playUiClick();
+          return;
+        }
+        // Buffet items use 1.2s tactile serve progress bar + anti-spam cooldown!
+        this.showToast(
+          i18nStore.getLang() === 'id'
+            ? '🍽️ Tahan [E]/Interact (1.2d) untuk mengambil sajian prasmanan!'
+            : '🍽️ Hold [E]/Interact (1.2s) to serve from the buffet!',
+        );
+        return;
+      }
+
+      p.collected = true;
+      p.mesh.visible = false;
+      this.vfx.setSparkleActive(id, false);
+
+      let advancedToAct3 = false;
+      if (itemType === 'name_tag') {
+        this.sound.playBuffPositive();
+        advancedToAct3 = this.missions.equipNameTagPanitia();
+        this.attachDisguiseBadgeToChest();
+        this.emotes.spawnBubble(tr.bubbleNameTag, 'good', this.playerRig.root, 2.8);
+        this.vfx.spawnComicPopup('🪪 VIP OK!', 'good', this.playerPos);
+        this.showToast(tr.toastNameTag, 'good');
+      }
+
+      if (advancedToAct3) {
+        this.onAct3Started();
+      }
+      this.refreshMissionHud();
+      return;
+    }
+
+    // 2b. Panggung Organ Tunggal Koplo Remix Distraction!
+    if (this.nearOrganStage) {
+      this.triggerOrganTunggalRemix();
+      return;
+    }
+
+    // 3. World Interactables (Panel Listrik Fuse Box Blackout, Pre-Wed Clue, VIP Invite Clue, Welcome Sign)
+    if (this.nearestInteractable) {
+      const it = this.nearestInteractable;
+      if (it.kind === 'fuse_box') {
+        this.triggerFuseBoxBlackout();
+      } else if (it.kind === 'clue_prewed') {
+        const isFirst = !this.discoveredClues.has(it.id);
+        this.discoveredClues.add(it.id);
+        this.sound.playBuffPositive();
+        if (isFirst) {
+          this.suspicion.addInstant(-10);
+          this.vfx.spawnComicPopup(tr.comicCalm(-10), 'good', this.playerPos);
+        }
+        this.showClueBanner(
+          '📸 PETUNJUK FOTO PRE-WED',
+          'Rina & Sultan Kevin — Keluarga Besar',
+          tr.toastCluePrewed,
+        );
+        this.triggerExGirlfriendTwist();
+        this.showToast(tr.toastCluePrewed);
+      } else if (it.kind === 'clue_vip_invite') {
+        const isFirst = !this.discoveredClues.has(it.id);
+        this.discoveredClues.add(it.id);
+        this.sound.playBuffPositive();
+        if (isFirst) {
+          this.suspicion.addInstant(-15);
+          this.vfx.spawnComicPopup(tr.comicCalm(-15), 'good', this.playerPos);
+        }
+        this.showClueBanner(
+          '💌 SECRET WEDDING CLUE',
+          'Undangan VIP: Rina & Sultan Kevin',
+          tr.toastClueVip,
+        );
+        this.triggerExGirlfriendTwist();
+        this.showToast(tr.toastClueVip);
+      } else if (it.kind === 'welcome_sign') {
+        this.sound.playUiClick();
+        this.showClueBanner(
+          '🪧 PAPAN SELAMAT DATANG',
+          'Resepsi Pernikahan Mewah',
+          tr.toastClueWelcome,
+        );
+        this.showToast(tr.toastClueWelcome);
+      }
+      return;
+    }
+
+    // 4. Hiding Spots (Portable Toilet, Ruang Ganti Curtain, Giant Floral Partition Screens)
+    if (this.nearestHidingSpot) {
+      this.enterHidingSpot(this.nearestHidingSpot);
+      return;
+    }
+
+    // 5. Distract Kang Parkir in Zone 1 Parkiran!
+    if (this.nearKangParkir) {
+      if (this.ai.distractKangParkir()) {
+        this.sound.playBuffPositive();
+        this.vfx.spawnComicPopup('🛵 DISTRACT!', 'gold', this.playerPos);
+        this.showToast(tr.toastParkirDistracted);
+      }
+      return;
+    }
+
+    // 6. Fake Guestbook 3-Option Mini-Choice Modal at Meja Buku Tamu!
+    if (this.missions.hasAmplop() && this.playerPos.distanceTo(this.receptionPos) <= 2.65) {
+      this.openGuestbookModal();
+      return;
+    }
+
+    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+    const atFrontGate =
+      gateZone?.markerPosition !== undefined && this.distanceTo(gateZone.markerPosition) <= 2.6;
+    const atSideExit = this.playerPos.distanceTo(this.sideExitPos) <= 2.4;
+    if (atFrontGate || atSideExit) {
+      if (this.missions.canEscapeNow()) {
+        this.completeEscape();
+      } else if (this.missions.isLockdownActive()) {
+        this.sound.playLockdownAlarm();
+        this.showToast(tr.toastLockdownActive);
+      } else {
+        this.sound.playUiClick();
+        this.showToast(tr.toastEscapeLocked);
+      }
+      return;
+    }
+
+    const pelZone = this.mapConfig.zones.find((z) => z.kind === 'pelaminan');
+    if (pelZone?.markerPosition && this.distanceTo(pelZone.markerPosition) <= 2.5) {
+      this.handleEmote('pose');
+    }
+  }
+
+  private enterHidingSpot(spot: HidingSpotConfig): void {
+    const tr = i18nStore.t();
+    this.activeHidingSpot = spot;
+    this.hidePeekYawOffset = 0;
+    this.playerPos.set(spot.position.x, 0, spot.position.z);
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.setBodyVisible(false);
+    this.viewModel.root.visible = false;
+
+    if (this.lastPlayerInWoCone) {
+      this.hideCaught = true;
+      this.ai.notifyHideCaught();
+      this.suspicion.addInstant(15);
+      this.sound.playBuffPenalty();
+      this.cameraController.triggerShake(0.2, 0.28);
+      this.vfx.spawnComicPopup(tr.comicCuriga(15), 'alert', this.playerPos);
+      this.showToast(tr.toastHideCaught);
+    } else {
+      this.hideCaught = false;
+      this.sound.playHideSlip(true);
+      this.showToast(tr.toastHideSafe);
+    }
+
+    if (this.hidePeekOverlayEl) {
+      this.hidePeekOverlayEl.classList.toggle('kind-floral', spot.kind === 'floral_screen');
+      this.hidePeekOverlayEl.classList.toggle('kind-booth', spot.kind !== 'floral_screen');
+      this.hidePeekOverlayEl.classList.add('open');
+    }
+  }
+
+  private exitHidingSpot(playSfx = true): void {
+    const spot = this.activeHidingSpot;
+    if (!spot) return;
+    this.activeHidingSpot = null;
+    this.hideCaught = false;
+    this.hidePeekYawOffset = 0;
+
+    this.playerPos.set(spot.exitPosition.x, 0, spot.exitPosition.z);
+    this.playerRotY = spot.rotationY;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.playerRig.setBodyVisible(!isFps);
+    this.cameraController.snapTo(this.playerPos, spot.rotationY);
+    this.hidePeekOverlayEl?.classList.remove('open');
+    if (playSfx) {
+      this.sound.playHideSlip(false);
+    }
+  }
+
+  private triggerFuseBoxBlackout(): void {
+    const tr = i18nStore.t();
+    if (this.fuseCooldown > 0.1) {
+      this.sound.playUiClick();
+      this.showToast(tr.toastFuseCooldown(Math.ceil(this.fuseCooldown)));
+      return;
+    }
+
+    this.blackoutTimer = 12.0;
+    this.fuseCooldown = 25.0;
+    this.applyBlackoutAtmosphere(true);
+    this.sound.playPowerDown();
+    this.cameraController.triggerShake(0.24, 0.36);
+    this.ai.triggerBlackoutReaction();
+    this.vfx.spawnComicPopup('⚡ BLACKOUT 12s!', 'gold', this.playerPos);
+
+    if (this.missions.completeBigDistraction()) {
+      this.refreshMissionHud();
+      this.showToast(tr.toastLockdownCleared);
+    } else {
+      this.showToast(tr.toastBlackoutStart);
+    }
+  }
+
+  /**
+   * Act 4 Alternative Big Distraction: Blast Turbo Dangdut Koplo Remix at the Organ Tunggal Stage!
+   */
+  private triggerOrganTunggalRemix(): void {
+    const tr = i18nStore.t();
+    this.organRemixTimer = 14.0;
+    this.organRemixCooldown = 26.0;
+    this.sound.setRemixMode(true);
+    this.sound.playComicSfx('dangdut');
+    this.cameraController.triggerShake(0.2, 0.3);
+    this.emotes.spawnBubble(tr.bubbleOrganRemix, 'good', this.organStagePos, 3.2);
+    this.ai.triggerOrganRemixReaction();
+    this.vfx.spawnComicPopup('🔊 KOPLO REMIX!', 'gold', this.playerPos);
+
+    if (this.missions.completeBigDistraction()) {
+      this.refreshMissionHud();
+      this.showToast(tr.toastLockdownCleared);
+    } else {
+      this.showToast(tr.toastOrganRemix);
+    }
+  }
+
+  /**
+   * Tactile 3.0s Hold-to-Pack (Tupperware Emak) & Hold-to-Scoop (Zuppa Soup Emas) Micro-Interaction:
+   * - Fills radial progress ring while holding Interact
+   * - Emits periodic audible clinking/rustling that draws nearby WO curiosity
+   * - Releasing early smoothly decays progress so players can hide or pretend to eat!
+   */
+  private updateHoldMicroInteraction(
+    dt: number,
+    canInteract: boolean,
+    move: { moveX: number; moveZ: number },
+  ): boolean {
+    const p = this.nearestPickup;
+    const isBuffetPickup =
+      p !== null &&
+      !p.collected &&
+      (p.config.itemType === 'food_plate' || p.config.itemType === 'sirup_glass') &&
+      this.buffetInteractCooldown <= 0.05;
+    const isHeistPickup =
+      p !== null &&
+      !p.collected &&
+      (p.config.itemType === 'kresek_loot' || p.config.itemType === 'zuppa_soup');
+
+    const isHoldPickup =
+      canInteract && !this.activeHidingSpot && (isBuffetPickup || isHeistPickup);
+
+    const reqDuration = isBuffetPickup ? this.buffetServeDuration : this.holdDuration;
+
+    const isHolding =
+      isHoldPickup &&
+      this.input.isInteractHeld() &&
+      Math.hypot(move.moveX, move.moveZ) < 0.25;
+
+    if (isHolding && p) {
+      if (this.holdTargetPickup !== p) {
+        this.holdTargetPickup = p;
+        this.holdProgress = 0;
+        this.holdRustleAccum = 0.25;
+      }
+
+      this.holdProgress += dt;
+      this.activeNoisePos = isHeistPickup ? this.playerPos : null;
+
+      // Audible cutlery clink / rustling while serving or packing!
+      this.holdRustleAccum += dt;
+      if (this.holdRustleAccum >= 0.44) {
+        this.holdRustleAccum = 0;
+        this.sound.playPackRustle(p.config.itemType !== 'kresek_loot');
+      }
+
+      const pct = Math.min(1, this.holdProgress / reqDuration);
+      const isId = i18nStore.getLang() === 'id';
+      const label =
+        p.config.itemType === 'zuppa_soup'
+          ? i18nStore.t().holdScoopLabel
+          : p.config.itemType === 'kresek_loot'
+            ? i18nStore.t().holdPackLabel
+            : isId
+              ? `🍽️ Mengambil ${p.config.label}...`
+              : `🍽️ Serving ${p.config.label}...`;
+      this.syncHoldRingUi(true, pct, label);
+
+      if (this.holdProgress >= reqDuration) {
+        this.completeHeldPickup(p);
+        this.holdTargetPickup = null;
+        this.holdProgress = 0;
+        this.activeNoisePos = null;
+        this.syncHoldRingUi(false, 0, '');
+      }
+      return true;
+    }
+
+    this.activeNoisePos = null;
+    if (this.holdProgress > 0) {
+      this.holdProgress = Math.max(0, this.holdProgress - dt * 1.4);
+      if (this.holdProgress === 0 || !isHoldPickup) {
+        this.holdTargetPickup = null;
+        this.syncHoldRingUi(false, 0, '');
+      } else if (this.holdTargetPickup) {
+        const dur =
+          this.holdTargetPickup.config.itemType === 'food_plate' ||
+          this.holdTargetPickup.config.itemType === 'sirup_glass'
+            ? this.buffetServeDuration
+            : this.holdDuration;
+        const pct = Math.min(1, this.holdProgress / dur);
+        this.syncHoldRingUi(true, pct, this.holdTargetPickup.config.label);
+      }
+    }
+    return false;
+  }
+
+  private syncHoldRingUi(visible: boolean, pct01: number, label: string): void {
+    if (!this.holdRingShellEl || !this.holdRingFillEl || !this.holdRingPctEl || !this.holdRingLabelEl) {
+      return;
+    }
+    this.holdRingShellEl.classList.toggle('open', visible);
+    if (!visible) return;
+    const circumference = 226.2;
+    this.holdRingFillEl.style.strokeDashoffset = (circumference * (1 - pct01)).toFixed(1);
+    this.holdRingPctEl.textContent = `${Math.round(pct01 * 100)}%`;
+    this.holdRingLabelEl.textContent = label;
+  }
+
+  private completeHeldPickup(p: WorldPickupHandle): void {
+    const tr = i18nStore.t();
+    const isRefillable =
+      p.config.itemType === 'food_plate' || p.config.itemType === 'sirup_glass';
+
+    if (!isRefillable) {
+      p.collected = true;
+      p.mesh.visible = false;
+      this.vfx.setSparkleActive(p.config.id, false);
+    } else {
+      // Enforce 1.2s anti-spam cooldown on Buffet items!
+      this.buffetInteractCooldown = 1.2;
+    }
+
+    if (p.config.id === 'pickup_plate_sate') {
+      this.sound.playEatCrunch();
+      const advancedToAct3 = this.missions.collectSatePlate();
+      this.equipHandheldProp('food_plate');
+      this.emotes.spawnBubble(tr.bubbleSate, 'good', this.playerRig.root, 2.4);
+      this.vfx.spawnComicPopup('🍢 +1', 'gold', this.playerPos);
+      this.showToast(tr.toastSate, 'good');
+      if (advancedToAct3) this.onAct3Started();
+    } else if (p.config.id === 'pickup_plate_rendang') {
+      this.sound.playEatCrunch();
+      const advancedToAct3 = this.missions.collectRendangPlate();
+      this.equipHandheldProp('food_plate');
+      this.emotes.spawnBubble(tr.bubbleRendang, 'good', this.playerRig.root, 2.4);
+      this.vfx.spawnComicPopup('🍛 +1', 'gold', this.playerPos);
+      this.showToast(tr.toastRendang, 'good');
+      if (advancedToAct3) this.onAct3Started();
+    } else if (p.config.itemType === 'food_plate') {
+      this.sound.playPickup();
+      this.missions.refillBuffetPlate();
+      this.equipHandheldProp('food_plate');
+      this.showToast(tr.toastPlateRefill, 'good');
+    } else if (p.config.itemType === 'sirup_glass') {
+      this.sound.playSirupSlurp();
+      this.missions.collectSirupGlass();
+      this.equipHandheldProp('sirup_glass');
+      this.emotes.spawnBubble(tr.bubbleSirup, 'good', this.playerRig.root, 2.3);
+      this.vfx.spawnComicPopup('🍧 -50% WO', 'good', this.playerPos);
+      this.showToast(tr.toastSirup, 'good');
+    } else if (p.config.itemType === 'kresek_loot') {
+      this.sound.playPickup();
+      const advancedToAct3 = this.missions.collectKresekLoot();
+      this.equipHandheldProp('kresek_loot');
+      this.emotes.spawnBubble(tr.bubbleKresek, 'good', this.playerRig.root, 2.6);
+      this.vfx.spawnComicPopup('🥡 TUPPERWARE!', 'gold', this.playerPos);
+      this.showToast(tr.toastKresek, 'good');
+      if (advancedToAct3) {
+        this.onAct3Started();
+      }
+    } else if (p.config.itemType === 'zuppa_soup') {
+      this.sound.playPickup();
+      this.sound.playLockdownAlarm();
+      const enteringAct4 = this.missions.collectZuppaVip();
+      this.equipHandheldProp('zuppa_soup');
+      this.cameraController.triggerShake(0.24, 0.35);
+      this.emotes.spawnBubble(tr.bubbleZuppa, 'warn', this.playerRig.root, 3.0);
+      this.vfx.spawnComicPopup(tr.comicJackpot, 'gold', this.playerPos);
+      if (enteringAct4) {
+        this.showActBanner(4);
+      } else {
+        this.showToast(tr.toastZuppa, 'twist');
+      }
+    }
+
+    this.refreshMissionHud();
+  }
+
+  private onAct3Started(): void {
+    this.refreshMissionHud();
+    if (!this.missions.isPlotTwistDiscovered()) {
+      this.triggerExGirlfriendTwist();
+    } else {
+      this.showActBanner(3);
+    }
+  }
+
+  /**
+   * Dramatic Act 3 Plot Twist: Reveals the bride is RINA (Budi's Ex-Girlfriend) & spawns Dika!
+   */
+  private triggerExGirlfriendTwist(): void {
+    if (!this.missions.discoverPlotTwist()) return;
+    const tr = i18nStore.t();
+    this.sound.playDramaticTwist();
+    this.cameraController.triggerShake(0.24, 0.42);
+    this.ai.activateDikaWildcard();
+    this.showStoryBanner(tr.actTitles[3].badge, tr.twistTitle, tr.twistBody, true);
+    this.showToast(tr.twistMono);
+    this.refreshMissionHud();
+  }
+
+  /**
+   * Ending 3 (True/Absurd Viral): Budi salutes Sultan Kevin & sings a sad dangdut line at Pelaminan!
+   */
+  private triggerViralExEnding(): void {
+    if (document.pointerLockElement) document.exitPointerLock();
+    const tr = i18nStore.t();
+    this.playerPos.set(0, 0, -13.6);
+    this.playerRotY = Math.PI;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerRotY;
+    this.playerRig.setBodyVisible(true);
+    this.viewModel.root.visible = false;
+    if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = true;
+
+    this.sound.playGalauBallad();
+    this.sound.playApplause();
+    this.emotes.spawnBubble(tr.bubbleGalauSong, 'good', this.playerRig.root, 3.6);
+    this.vfx.spawnComicPopup('🎤 VIRAL LEGEND!', 'gold', this.playerPos);
+
+    this.gameState.triggerViralExCinematic({
+      elapsedSeconds: this.gameState.getElapsedSeconds(),
+      finalSuspicion: this.suspicion.getValue(),
+      peakSuspicion: this.suspicion.getPeakValue(),
+      hasNameTag: this.missions.hasDisguiseTag(),
+      currentAct: this.missions.getCurrentAct(),
+    });
+  }
+
+  /**
+   * Tactile Micro-Interaction: 3-Option Fake Guestbook Name Picker at Reception Desk!
+   */
+  private openGuestbookModal(): void {
+    if (!this.guestbookOverlayEl || this.guestbookModalOpen) return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.guestbookModalOpen = true;
+    this.sound.playUiClick();
+
+    const tr = i18nStore.t();
+    this.guestbookOverlayEl.innerHTML = `
+      <div class="guestbook-card game-panel">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${tr.guestbookTitle}</h2>
+            <p class="modal-sub">${tr.guestbookSub}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-gb">✕</button>
+        </div>
+        <div class="guestbook-choice-list">
+          ${tr.guestbookChoices
+            .map(
+              (ch, i) => `
+            <button type="button" class="guestbook-choice-btn" data-idx="${i}">
+              <span class="guestbook-choice-main">${i + 1}. "${ch.label}"</span>
+              <span class="guestbook-choice-sub">${ch.sub}</span>
+            </button>
+          `,
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+
+    this.guestbookOverlayEl.querySelector('[data-act="close-gb"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.guestbookModalOpen = false;
+      this.guestbookOverlayEl?.classList.remove('open');
+    });
+
+    this.guestbookOverlayEl.querySelectorAll('.guestbook-choice-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number((btn as HTMLElement).dataset.idx ?? 0);
+        this.resolveGuestbookChoice(idx);
+      });
+    });
+
+    this.guestbookOverlayEl.classList.add('open');
+  }
+
+  private resolveGuestbookChoice(idx: number): void {
+    this.guestbookModalOpen = false;
+    this.guestbookOverlayEl?.classList.remove('open');
+
+    const tr = i18nStore.t();
+    const choice = tr.guestbookChoices[idx] ?? tr.guestbookChoices[0];
+    this.missions.consumeAmplopKosong();
+    this.guestbookCleared = true;
+
+    if (choice.outcome === 'smooth') {
+      this.suspicion.setValue(0);
+      this.sound.playBuffPositive();
+      this.emotes.spawnBubble(choice.reply, 'good', this.receptionPos, 3.0);
+      this.vfx.spawnComicPopup('✉️ 0% COOL!', 'good', this.playerPos);
+      this.showToast(tr.toastAmplopOk);
+    } else if (choice.outcome === 'risky') {
+      const backfire = Math.random() < 0.25;
+      if (backfire) {
+        this.suspicion.addInstant(12);
+        this.sound.playBuffPenalty();
+        this.emotes.spawnBubble(choice.reply, 'warn', this.receptionPos, 3.0);
+        this.vfx.spawnComicPopup(tr.comicCuriga(12), 'warn', this.playerPos);
+        this.showToast(choice.reply);
+      } else {
+        this.suspicion.addInstant(-10);
+        this.sound.playBuffPositive();
+        this.emotes.spawnBubble(choice.reply, 'good', this.receptionPos, 3.0);
+        this.vfx.spawnComicPopup(tr.comicCalm(-10), 'good', this.playerPos);
+        this.showToast(tr.toastAmplopOk);
+      }
+    } else {
+      this.suspicion.addInstant(22);
+      this.sound.playBuffPenalty();
+      this.cameraController.triggerShake(0.18, 0.28);
+      this.emotes.spawnBubble(choice.reply, 'alert', this.receptionPos, 3.2);
+      this.vfx.spawnComicPopup(tr.comicCuriga(22), 'alert', this.playerPos);
+      this.showToast(choice.reply);
+    }
+
+    if (this.missions.markInfiltrated()) {
+      this.showActBanner(2);
+    }
+    this.refreshMissionHud();
+  }
+
+  private showActBanner(act: CampaignAct): void {
+    const meta = i18nStore.t().actTitles[act];
+    this.showStoryBanner(meta.badge, meta.title, meta.mono, act === 4);
+  }
+
+  private showStoryBanner(badge: string, title: string, _mono: string, isTwistTone = false): void {
+    // Route cleanly through single sleek top Toast Pill (ZERO overlapping center popups!)
+    this.showToast(`${badge} — ${title}`, isTwistTone ? 'twist' : 'default');
+  }
+
+  private showClueBanner(tag: string, title: string, _body: string): void {
+    this.showToast(`${tag}: ${title}`, 'good');
+  }
+
+  private applyBlackoutAtmosphere(active: boolean): void {
+    this.builtMap.setBlackout(active);
+    if (active) {
+      this.hemiLight.intensity = 0.32;
+      this.hemiLight.color.setHex(0x6c88c4);
+      this.sunLight.intensity = 0.35;
+      this.hallGlow.intensity = 0.15;
+      this.stageGlow.intensity = 0.2;
+      this.scene.background = new THREE.Color(0x1b2136);
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(0x1b2136);
+        this.scene.fog.density = 0.022;
+      }
+    } else {
+      this.hemiLight.intensity = 1.32;
+      this.hemiLight.color.setHex(0xffe7bd);
+      this.sunLight.intensity = 2.05;
+      this.hallGlow.intensity = 3.4;
+      this.stageGlow.intensity = 3.2;
+      this.scene.background = new THREE.Color(0xf6cfa0);
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(0xf4cfa0);
+        this.scene.fog.density = 0.0135;
+      }
+    }
+  }
+
+  private handleEmote(emoteId: TacticalEmoteId): void {
+    if (this.mpModeActive) {
+      this.handleMultiplayerEmote(emoteId);
+      return;
+    }
+    if (
+      !this.gameState.isPlaying() ||
+      this.ai.isQteActive() ||
+      this.guestbookModalOpen ||
+      this.activeHidingSpot
+    ) {
+      return;
+    }
+    const tr = i18nStore.t();
+
+    // Check MC Event B ("Lampu Sorot Tamu Beruntung!"): popping ANY Emote clears the Spotlight Challenge!
+    this.eventDirector.notifyPlayerEmote();
+
+    const npcPositions: Array<{ id: string; pos: THREE.Vector3; isGuard: boolean }> = [];
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      const g = this.ambientNpcs[i];
+      npcPositions.push({ id: g.id, pos: g.rig.root.position, isGuard: false });
+    }
+    const aiAgents = this.ai.getAgentPositions();
+    for (let i = 0; i < aiAgents.length; i++) {
+      npcPositions.push(aiAgents[i]);
+    }
+
+    const outcome = this.emotes.triggerEmote(
+      emoteId,
+      {
+        playerPos: this.playerPos,
+        currentZone: this.currentZone,
+        npcPositions,
+        blowerPositions: this.blowerPositions,
+      },
+      this.playerRig.root,
+    );
+
+    if (!outcome.triggered) {
+      this.sound.playUiClick();
+      this.showToast(outcome.toastText);
+      return;
+    }
+
+    if (emoteId === 'pose') {
+      this.sound.playCameraShutter();
+    } else if (emoteId === 'phone') {
+      this.sound.playPhoneRingMumble();
+    } else if (outcome.suspicionDelta < 0) {
+      this.sound.playBuffPositive();
+    } else if (outcome.suspicionDelta > 0) {
+      this.sound.playBuffPenalty();
+    } else {
+      this.sound.playUiClick();
+    }
+
+    let finalDelta = outcome.suspicionDelta;
+    // MC Event A ("Sesi Foto Bareng!"): 2x Emote Bluff Bonus when near Pelaminan!
+    if (
+      finalDelta < 0 &&
+      this.eventDirector.isPhotoSessionActive() &&
+      this.currentZone?.kind === 'pelaminan'
+    ) {
+      finalDelta *= 2;
+    }
+
+    if (finalDelta !== 0) {
+      this.suspicion.addInstant(finalDelta);
+      if (finalDelta < 0) {
+        this.vfx.spawnComicPopup(tr.comicCalm(finalDelta), 'good', this.playerPos);
+      } else {
+        this.recentEmoteBlunderTimer = 3.5;
+        this.cameraController.triggerShake(0.12, 0.2);
+        this.vfx.spawnComicPopup(tr.comicCuriga(finalDelta), 'warn', this.playerPos);
+      }
+    }
+
+    this.showToast(outcome.toastText);
+  }
+
+  private completeEscape(): void {
+    if (document.pointerLockElement) document.exitPointerLock();
+    const tr = i18nStore.t();
+    this.missions.markEscaped();
+    this.refreshMissionHud();
+    this.playerRig.setBodyVisible(true);
+    this.viewModel.root.visible = false;
+    this.cameraController.triggerShake(0.14, 0.25);
+
+    const phase = this.gameState.triggerEscapeEnding({
+      elapsedSeconds: this.gameState.getElapsedSeconds(),
+      finalSuspicion: this.suspicion.getValue(),
+      peakSuspicion: this.suspicion.getPeakValue(),
+      hasNameTag: this.missions.hasDisguiseTag(),
+    });
+
+    const isSecret = phase === 'secret_win';
+    this.sound.playWinFanfare(isSecret);
+    this.emotes.spawnBubble(
+      isSecret ? tr.bubbleSecret : tr.bubbleWin,
+      'good',
+      this.playerRig.root,
+      4.0,
+    );
+  }
+
+  private equipHandheldProp(itemType: ItemType): void {
+    if (this.equippedItemType === itemType && this.equippedMesh) return;
+    if (this.equippedMesh) {
+      this.playerRig.heldItemSocket.remove(this.equippedMesh);
+      this.equippedMesh = null;
+    }
+
+    let prop: THREE.Group | null = null;
+    if (itemType === 'food_plate') {
+      prop = createProp('food_plate');
+      prop.scale.setScalar(0.5);
+      prop.position.set(0.02, -0.02, 0.08);
+    } else if (itemType === 'sirup_glass') {
+      prop = createProp('sirup_glass');
+      prop.scale.setScalar(0.48);
+      prop.position.set(0.0, -0.05, 0.05);
+    } else if (itemType === 'zuppa_soup') {
+      prop = createProp('zuppa_soup_bowl');
+      prop.scale.setScalar(0.52);
+      prop.position.set(0.02, -0.02, 0.08);
+    } else if (itemType === 'kresek_loot') {
+      prop = createProp('kresek_loot');
+      prop.scale.setScalar(0.5);
+      prop.position.set(0.0, -0.22, 0.02);
+    }
+
+    if (prop) {
+      this.playerRig.heldItemSocket.add(prop);
+      this.equippedMesh = prop;
+      this.equippedItemType = itemType;
+    }
+  }
+
+  private attachDisguiseBadgeToChest(): void {
+    if (this.playerRig.torso.getObjectByName('budi_disguise_badge')) return;
+    const badge = createProp('name_tag_item');
+    badge.name = 'budi_disguise_badge';
+    badge.scale.setScalar(0.32);
+    badge.position.set(0.13, 0.28, 0.265);
+    badge.rotation.y = -0.22;
+    badge.visible = this.cameraController.getMode() === 'tps';
+    this.playerRig.torso.add(badge);
+  }
+
+  private distanceTo(point?: Vec3): number {
+    if (!point) return Infinity;
+    return Math.hypot(point.x - this.playerPos.x, point.z - this.playerPos.z);
+  }
+
+  private mountGameHud(): void {
+    const hud = document.createElement('div');
+    hud.className = 'game-hud-layer';
+
+    const crosshair = document.createElement('div');
+    crosshair.className = 'fps-crosshair';
+    this.crosshairEl = crosshair;
+    hud.appendChild(crosshair);
+
+    // TOP-LEFT: Compact Priority Objective + Live Directional Compass + Expandable Checklist
+    const missionWidget = document.createElement('div');
+    missionWidget.className = 'mission-widget';
+    missionWidget.innerHTML = `
+      <button type="button" class="mission-priority-pill">
+        <span class="compass-badge" title="Compass to Objective">
+          <span class="compass-arrow">▲</span>
+        </span>
+        <span class="priority-meta">
+          <span class="priority-top-row">
+            <span class="m-header-txt">Misi</span>
+            <span class="priority-progress-chip">0/4</span>
+          </span>
+          <span class="priority-label">🍢 Cicipi Sate Ayam</span>
+        </span>
+        <span class="priority-caret">▾</span>
+      </button>
+      <div class="mission-drawer">
+        <div class="mission-drawer-head">
+          <span>📋 Checklist</span>
+          <span class="pocket-tag">✉️ Amplop</span>
+        </div>
+        <ul class="mission-list"></ul>
+      </div>
+    `;
+    const pillBtn = missionWidget.querySelector('.mission-priority-pill') as HTMLButtonElement;
+    pillBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pillBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.playUiClick();
+      missionWidget.classList.toggle('expanded');
+    });
+
+    this.missionWidgetEl = missionWidget;
+    this.priorityPillEl = pillBtn;
+    this.compassArrowEl = missionWidget.querySelector('.compass-arrow') as HTMLSpanElement;
+    this.priorityProgressEl = missionWidget.querySelector('.priority-progress-chip') as HTMLSpanElement;
+    this.priorityLabelEl = missionWidget.querySelector('.priority-label') as HTMLSpanElement;
+    this.missionHeaderEl = missionWidget.querySelector('.m-header-txt') as HTMLSpanElement;
+    this.missionListEl = missionWidget.querySelector('.mission-list') as HTMLUListElement;
+    hud.appendChild(missionWidget);
+
+    // TOP-CENTER: Chunky Suspicion Meter + Reactive Expressive Budi Face Badge + Zone Pill + Buffs
+    const susCluster = document.createElement('div');
+    susCluster.className = 'suspicion-cluster';
+
+    const susShell = document.createElement('div');
+    susShell.className = 'suspicion-bar-shell';
+    susShell.innerHTML = `
+      <div class="budi-mood-face">😎</div>
+      <div class="suspicion-meter-col">
+        <div class="suspicion-row">
+          <span class="sus-title">Kecurigaan</span>
+          <span class="sus-text">Play It Cool • 0%</span>
+        </div>
+        <div class="suspicion-track">
+          <div class="suspicion-fill"></div>
+        </div>
+      </div>
+    `;
+    this.suspicionShellEl = susShell;
+    this.budiMoodFaceEl = susShell.querySelector('.budi-mood-face') as HTMLDivElement;
+    this.suspicionTitleEl = susShell.querySelector('.sus-title') as HTMLSpanElement;
+    this.suspicionFillEl = susShell.querySelector('.suspicion-fill') as HTMLDivElement;
+    this.suspicionTextEl = susShell.querySelector('.sus-text') as HTMLSpanElement;
+
+    const zonePill = document.createElement('div');
+    zonePill.className = 'zone-pill';
+    this.zonePillEl = zonePill;
+
+    const buffChips = document.createElement('div');
+    buffChips.className = 'buff-chips';
+    this.buffChipsEl = buffChips;
+
+    susCluster.append(susShell, zonePill, buffChips);
+    hud.appendChild(susCluster);
+
+    // TOP-RIGHT: Compact Tactile Circular Utility Icons (+ ?debug=1 perf pill)
+    const rightControls = document.createElement('div');
+    rightControls.className = 'top-right-controls';
+
+    if (this.showPerfDebug) {
+      const perf = document.createElement('span');
+      perf.className = 'perf-badge';
+      perf.textContent = '60 FPS • 0 DC';
+      this.perfBadgeEl = perf;
+      rightControls.appendChild(perf);
+    }
+
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'tactile-btn icon-round-btn';
+    muteBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.toggleMute();
+      this.refreshHudStaticLabels();
+    });
+    this.hudMuteBtn = muteBtn;
+
+    const langBtn = document.createElement('button');
+    langBtn.type = 'button';
+    langBtn.className = 'tactile-btn icon-round-btn';
+    langBtn.style.fontSize = '13px';
+    langBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    langBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.playUiClick();
+      i18nStore.toggleLang();
+    });
+    this.hudLangBtn = langBtn;
+
+    const qualBtn = document.createElement('button');
+    qualBtn.type = 'button';
+    qualBtn.className = 'tactile-btn icon-round-btn';
+    qualBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    qualBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.playUiClick();
+      const next: GraphicsQuality =
+        i18nStore.getGraphicsQuality() === 'high' ? 'low' : 'high';
+      i18nStore.setGraphicsQuality(next);
+      this.applyGraphicsQuality(next);
+    });
+    this.hudQualBtn = qualBtn;
+
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'tactile-btn icon-round-btn coral';
+    menuBtn.title = 'Main Menu';
+    menuBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    menuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.playUiClick();
+      this.returnToMainMenu();
+    });
+    this.hudMenuBtn = menuBtn;
+
+    rightControls.append(muteBtn, langBtn, qualBtn, menuBtn);
+    hud.appendChild(rightControls);
+
+    // Phase 7: Multiplayer Mabar HUD Container (Role, Round Timer, Whistle Charges / 4 Heist Tasks, Mimic Toggle)
+    const mpHud = document.createElement('div');
+    mpHud.className = 'mp-hud-shell';
+    mpHud.style.display = 'none';
+    hud.appendChild(mpHud);
+    this.mpHudEl = mpHud;
+
+    const mpMimicBtn = document.createElement('button');
+    mpMimicBtn.type = 'button';
+    mpMimicBtn.className = 'tactile-btn mp-mimic-toggle-btn';
+    mpMimicBtn.style.display = 'none';
+    mpMimicBtn.innerHTML = `🚶 Jalan Santai [C]`;
+    mpMimicBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.handleToggleMimic();
+    });
+    hud.appendChild(mpMimicBtn);
+    this.mpMimicBtnEl = mpMimicBtn;
+
+    const mpBanner = document.createElement('div');
+    mpBanner.className = 'mp-status-banner';
+    mpBanner.style.display = 'none';
+    hud.appendChild(mpBanner);
+    this.mpStatusBannerEl = mpBanner;
+
+    // Floating Comic Toast Banner
+    const toast = document.createElement('div');
+    toast.className = 'game-toast';
+    this.toastEl = toast;
+    hud.appendChild(toast);
+
+    // Phase 6A: Hiding Spot FPS Peek-Through Overlay + Readable Clue Banner
+    const hidePeek = document.createElement('div');
+    hidePeek.className = 'hide-peek-overlay kind-booth';
+    hidePeek.innerHTML = `<div class="hide-peek-badge">🫣 Bersembunyi • Tekan [E] / Interact untuk Keluar</div>`;
+    document.body.appendChild(hidePeek);
+    this.hidePeekOverlayEl = hidePeek;
+
+    const clueBanner = document.createElement('div');
+    clueBanner.className = 'clue-banner';
+    document.body.appendChild(clueBanner);
+    this.clueBannerEl = clueBanner;
+
+    // Phase 6B: Story Act Banner, Fake Guestbook Modal, and 3.0s Radial Hold Ring!
+    const storyBanner = document.createElement('div');
+    storyBanner.className = 'story-act-banner';
+    document.body.appendChild(storyBanner);
+    this.storyBannerEl = storyBanner;
+
+    const guestbookOverlay = document.createElement('div');
+    guestbookOverlay.className = 'guestbook-overlay';
+    document.body.appendChild(guestbookOverlay);
+    this.guestbookOverlayEl = guestbookOverlay;
+
+    const holdRing = document.createElement('div');
+    holdRing.className = 'hold-ring-shell';
+    holdRing.innerHTML = `
+      <svg viewBox="0 0 88 88" class="hold-ring-svg">
+        <circle cx="44" cy="44" r="36" class="hold-ring-bg"></circle>
+        <circle cx="44" cy="44" r="36" class="hold-ring-fill"></circle>
+      </svg>
+      <span class="hold-ring-pct">0%</span>
+      <div class="hold-ring-label"></div>
+    `;
+    document.body.appendChild(holdRing);
+    this.holdRingShellEl = holdRing;
+    this.holdRingFillEl = holdRing.querySelector('.hold-ring-fill') as SVGCircleElement;
+    this.holdRingPctEl = holdRing.querySelector('.hold-ring-pct') as HTMLSpanElement;
+    this.holdRingLabelEl = holdRing.querySelector('.hold-ring-label') as HTMLDivElement;
+
+    document.body.appendChild(hud);
+    this.hudRoot = hud;
+    this.refreshHudStaticLabels();
+  }
+
+  private refreshHudStaticLabels(): void {
+    const tr = i18nStore.t();
+    const lang = i18nStore.getLang();
+    const q = i18nStore.getGraphicsQuality();
+
+    const actLabel = lang === 'id' ? `BABAK ${this.missions.getCurrentAct()}/4` : `ACT ${this.missions.getCurrentAct()}/4`;
+    if (this.missionHeaderEl) this.missionHeaderEl.textContent = actLabel;
+    if (this.suspicionTitleEl) this.suspicionTitleEl.textContent = tr.suspicionTitle;
+    if (this.hudMuteBtn) this.hudMuteBtn.textContent = this.sound.isMuted() ? '🔇' : '🔊';
+    if (this.hudLangBtn) this.hudLangBtn.textContent = lang === 'id' ? 'ID' : 'EN';
+    if (this.hudQualBtn) this.hudQualBtn.textContent = q === 'high' ? '✨' : '🥔';
+    if (this.hudMenuBtn) this.hudMenuBtn.textContent = '🏠';
+    const hideBadge = this.hidePeekOverlayEl?.querySelector('.hide-peek-badge');
+    if (hideBadge) {
+      hideBadge.textContent =
+        lang === 'id'
+          ? '🫣 Bersembunyi • Tekan [E] / Interact untuk Keluar'
+          : '🫣 Hiding • Press [E] / Interact to Exit';
+    }
+  }
+
+  private refreshMissionHud(): void {
+    const tr = i18nStore.t();
+    const snap = this.missions.getSnapshot();
+
+    // Determine next active priority objective in the current Act for the compact Top-Left pill & live compass!
+    const doneCount = snap.objectives.filter((o) => o.completed).length;
+    const nextPriority =
+      snap.objectives.find((o) => !o.completed && !o.locked) ??
+      snap.objectives[snap.objectives.length - 1];
+    this.currentPriorityId = nextPriority.id;
+
+    if (this.missionHeaderEl) {
+      this.missionHeaderEl.textContent =
+        i18nStore.getLang() === 'id' ? `BABAK ${snap.act}/4` : `ACT ${snap.act}/4`;
+    }
+    if (this.priorityProgressEl) {
+      this.priorityProgressEl.textContent = snap.canEscapeNow
+        ? 'EXIT!'
+        : `${doneCount}/${snap.objectives.length}`;
+    }
+    if (this.priorityLabelEl) {
+      this.priorityLabelEl.textContent = `${nextPriority.icon} ${nextPriority.label}`;
+    }
+    if (this.priorityPillEl) {
+      this.priorityPillEl.classList.toggle('escape-ready', snap.canEscapeNow);
+    }
+
+    const pocketTag = this.hudRoot?.querySelector('.pocket-tag');
+    if (pocketTag) {
+      const parts: string[] = [];
+      if (snap.hasAmplopKosong) parts.push(tr.pocketAmplop);
+      if (snap.hasNameTagPanitia) parts.push(tr.pocketPanitia);
+      pocketTag.textContent = parts.length > 0 ? parts.join(' • ') : tr.pocketEmpty;
+    }
+
+    if (!this.missionListEl) return;
+    this.missionListEl.innerHTML = snap.objectives
+      .map((o) => {
+        const cls = o.completed ? 'done' : o.locked ? 'locked' : '';
+        const mark = o.completed ? '✓' : o.locked ? '🔒' : '○';
+        return `<li class="mission-item ${cls}"><span>${o.icon} ${o.label}</span><span>${mark}</span></li>`;
+      })
+      .join('');
+  }
+
+  private refreshBuffChips(isEatingNow: boolean): void {
+    if (!this.buffChipsEl) return;
+    const tr = i18nStore.t();
+    const snap = this.missions.getSnapshot();
+    const unit = i18nStore.getLang() === 'id' ? 'd' : 's';
+    const chips: string[] = [];
+
+    if (this.organRemixTimer > 0.1) {
+      chips.push(
+        `<span class="buff-chip good">🔊 KOPLO REMIX ${Math.ceil(this.organRemixTimer)}${unit}</span>`,
+      );
+    }
+    if (this.blackoutTimer > 0.1) {
+      chips.push(
+        `<span class="buff-chip alert">${tr.buffBlackout} ${Math.ceil(this.blackoutTimer)}${unit}</span>`,
+      );
+    }
+    if (this.activeHidingSpot && !this.hideCaught) {
+      chips.push(`<span class="buff-chip good">${tr.buffHidden}</span>`);
+    }
+    if (snap.woHighAlert) {
+      chips.push(`<span class="buff-chip alert">${tr.buffWoAlert}</span>`);
+    }
+    if (snap.hasNameTagPanitia) {
+      chips.push(`<span class="buff-chip good">${tr.buffTag}</span>`);
+    }
+    if (snap.plateEatRemaining > 0.1) {
+      chips.push(
+        `<span class="buff-chip good">${isEatingNow ? tr.buffEating : tr.buffPlate} ${Math.ceil(snap.plateEatRemaining)}${unit}</span>`,
+      );
+    }
+    if (snap.sirupShieldRemaining > 0.1) {
+      chips.push(
+        `<span class="buff-chip good">${tr.buffSirup} ${Math.ceil(snap.sirupShieldRemaining)}${unit}</span>`,
+      );
+    }
+    if (this.emotes.isFakeCalling()) {
+      chips.push(
+        `<span class="buff-chip good">${tr.buffFakeCall} ${Math.ceil(this.emotes.getFakeCallRemaining())}${unit}</span>`,
+      );
+    }
+    if (this.emotes.hasCoolDownBuff()) {
+      chips.push(
+        `<span class="buff-chip good">${tr.buffFan} ${Math.ceil(this.emotes.getCoolDownBuffRemaining())}${unit}</span>`,
+      );
+    }
+
+    const html = chips.join('');
+    if (this.buffChipsEl.innerHTML !== html) {
+      this.buffChipsEl.innerHTML = html;
+    }
+  }
+
+  private showToast(message: string, tone: 'default' | 'good' | 'twist' = 'default'): void {
+    if (!this.toastEl) return;
+    this.toastEl.textContent = message;
+    this.toastEl.classList.toggle('tone-good', tone === 'good');
+    this.toastEl.classList.toggle('tone-twist', tone === 'twist');
+    this.toastEl.classList.add('visible');
+    this.toastTimer = 3.4;
+  }
+
+  private updateTelemetry(dt: number): void {
+    if (!this.perfBadgeEl) return;
+    this.fpsAccum += dt;
+    this.fpsFrames += 1;
+    if (this.fpsAccum >= 0.5) {
+      const fps = Math.round(this.fpsFrames / this.fpsAccum);
+      const calls = this.renderer.info.render.calls;
+      this.perfBadgeEl.textContent = `${fps} FPS • ${calls} DC`;
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+    }
+  }
+
+  // ============================================================================
+  // PHASE 7: ONLINE ASYMMETRIC MULTIPLAYER ("MODE MABAR: WO vs PENYUSUP")
+  // ============================================================================
+
+  private prepareMultiplayerStage(): void {
+    this.sound.unlock();
+    this.emotes.reset();
+    this.eventDirector.reset();
+    this.vfx.resetAllSparkles();
+    this.applyBlackoutAtmosphere(false);
+    this.sound.setRemixMode(false);
+    this.activeHidingSpot = null;
+    this.hideCaught = false;
+    this.holdTargetPickup = null;
+    this.holdProgress = 0;
+    this.mpRescueProgress = 0;
+    this.mpLocalEmoteAnim = null;
+    this.mpLocalEmoteTimer = 0;
+    this.mpLastHudRenderKey = '';
+    this.syncHoldRingUi(false, 0, '');
+    this.hidePeekOverlayEl?.classList.remove('open');
+    if (this.lockdownBarrierMesh) this.lockdownBarrierMesh.visible = false;
+    if (this.viralSpotlightMesh) this.viralSpotlightMesh.visible = false;
+
+    // Hide Solo Budi, Solo ambient NPCs, and Solo AI enemies during Mabar round
+    this.playerRig.root.visible = false;
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      this.ambientNpcs[i].rig.root.visible = false;
+    }
+    this.ai.setVisible(false);
+
+    // Ensure all heist pickups are freshly available on the venue
+    for (let i = 0; i < this.builtMap.pickups.length; i++) {
+      const p = this.builtMap.pickups[i];
+      p.collected = false;
+      p.mesh.visible = true;
+      p.halo.visible = true;
+    }
+
+    // Swap HUD from Solo widgets to Multiplayer widgets
+    this.mpModeActive = true;
+    this.mainMenu.hide();
+    this.mpLobby.hide();
+    this.mpLobby.hideResult();
+    this.setGameplayHudVisible(true);
+    if (this.missionWidgetEl) this.missionWidgetEl.style.display = 'none';
+    if (this.suspicionShellEl) this.suspicionShellEl.style.display = 'none';
+    if (this.buffChipsEl) this.buffChipsEl.style.display = 'none';
+    if (this.mpHudEl) this.mpHudEl.style.display = 'flex';
+
+    this.input.setVisible(true);
+    this.input.setEnabled(true);
+
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.input.setCameraModeLabel(this.cameraController.getMode());
+    if (this.crosshairEl) {
+      this.crosshairEl.style.display = isFps ? 'block' : 'none';
+    }
+  }
+
+  private startMultiplayerOnlineRound(packet: MpMatchStartPacket): void {
+    this.lastOfflinePracticeConfig = null;
+    this.prepareMultiplayerStage();
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.mpController.startOnlineMatch(packet, isFps);
+  }
+
+  private startMultiplayerOfflinePractice(
+    role: MpRole,
+    duration: MpMatchDurationMinutes,
+    nickname: string,
+  ): void {
+    this.lastOfflinePracticeConfig = { role, duration, nickname };
+    this.prepareMultiplayerStage();
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.mpController.startOfflinePractice(role, duration, nickname, isFps);
+  }
+
+  private exitMultiplayerMode(disconnectChannel: boolean): void {
+    if (this.mpModeActive) {
+      this.mpModeActive = false;
+      this.mpController.stopAndCleanup();
+      this.syncHoldRingUi(false, 0, '');
+      this.applyBlackoutAtmosphere(false);
+      this.sound.setRemixMode(false);
+
+      // Restore Solo rigs & Solo HUD containers
+      this.playerRig.root.visible = true;
+      for (let i = 0; i < this.ambientNpcs.length; i++) {
+        this.ambientNpcs[i].rig.root.visible = true;
+      }
+      this.ai.setVisible(true);
+
+      if (this.missionWidgetEl) this.missionWidgetEl.style.display = '';
+      if (this.suspicionShellEl) this.suspicionShellEl.style.display = '';
+      if (this.buffChipsEl) this.buffChipsEl.style.display = '';
+      if (this.mpHudEl) this.mpHudEl.style.display = 'none';
+      if (this.mpMimicBtnEl) this.mpMimicBtnEl.style.display = 'none';
+      if (this.mpStatusBannerEl) this.mpStatusBannerEl.style.display = 'none';
+    }
+
+    if (disconnectChannel) {
+      void this.mpSync.disconnect();
+    }
+  }
+
+  private handleMpMatchEnded(packet: MpMatchEndPacket, isOfflinePractice: boolean): void {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.input.setEnabled(false);
+    this.syncHoldRingUi(false, 0, '');
+    this.mpLobby.showMatchResult(packet, isOfflinePractice);
+  }
+
+  private handleReturnToMpLobby(): void {
+    if (this.lastOfflinePracticeConfig && this.mpController.isOfflinePractice()) {
+      const cfg = this.lastOfflinePracticeConfig;
+      this.startMultiplayerOfflinePractice(cfg.role, cfg.duration, cfg.nickname);
+      return;
+    }
+
+    this.exitMultiplayerMode(false);
+    this.setGameplayHudVisible(false);
+    this.input.setVisible(false);
+    this.positionBudiForMenuShowcase();
+    this.viewModel.root.visible = false;
+    this.mpLobby.openInRoom();
+  }
+
+  private handleToggleMimic(): void {
+    if (!this.mpModeActive) return;
+    this.mpController.toggleMimicMode();
+  }
+
+  private handleMultiplayerInteractTap(): void {
+    if (!this.mpModeActive || !this.mpController.isActive()) return;
+
+    const role = this.mpController.getLocalRole();
+    if (role === 'wo') {
+      this.mpController.triggerWoCatchWhistle(this.playerPos, this.cameraController.getYaw());
+      return;
+    }
+
+    if (this.mpController.isLocalCaught()) {
+      this.showToast('🔒 Kamu di Pos Satpam! Tunggu rekanmu membobol kunci kurungan!');
+      return;
+    }
+
+    // 1. Escape via Gapura Janur when all 4 heist tasks are done!
+    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+    const atGate =
+      gateZone?.markerPosition !== undefined && this.distanceTo(gateZone.markerPosition) <= 2.75;
+    if (atGate && this.mpController.areAllTasksCompleted()) {
+      this.mpController.reportLocalEscape();
+      return;
+    }
+
+    // 2. Sabotage Panel Listrik (Fuse Box) or Organ Tunggal Stage!
+    if (this.nearestInteractable?.kind === 'fuse_box') {
+      this.mpController.reportObjectiveCompleted('sabotage', 'fuse');
+      return;
+    }
+    if (this.nearOrganStage) {
+      this.mpController.reportObjectiveCompleted('sabotage', 'organ');
+      return;
+    }
+
+    // 3. Rescue Jailed Teammate hint (requires hold)
+    const nearPosSatpam =
+      this.mpController.getJailedTeammatesCount() > 0 &&
+      this.playerPos.distanceTo(POS_SATPAM_POS) <= 3.1;
+    if (nearPosSatpam) {
+      this.showToast('🔓 Tahan [E] / Interact (2.2d) untuk membobol Pos Satpam!');
+      return;
+    }
+
+    // 4. Heist pickup hold hints
+    if (this.nearestPickup && !this.nearestPickup.collected) {
+      const t = this.nearestPickup.config.itemType;
+      if (t === 'kresek_loot') {
+        this.showToast('🥡 Tahan [E] / Interact (3.0d) untuk bungkus Tupperware Emak!');
+      } else if (t === 'zuppa_soup') {
+        this.showToast('🍲 Tahan [E] / Interact (3.0d) untuk curi Zuppa Soup Emas!');
+      } else if (t === 'food_plate' || t === 'sirup_glass') {
+        this.showToast('🍽️ Tahan [E] / Interact (1.2d) untuk cicipi Prasmanan!');
+      }
+    }
+  }
+
+  private handleMultiplayerEmote(emoteId: TacticalEmoteId): void {
+    if (!this.mpModeActive || !this.mpController.isActive()) return;
+    if (this.mpController.isLocalCaught() || this.mpController.isLocalStunned()) return;
+
+    this.mpLocalEmoteAnim = emoteId;
+    this.mpLocalEmoteTimer = 2.4;
+    if (emoteId === 'pose') {
+      this.sound.playCameraShutter();
+    } else if (emoteId === 'phone') {
+      this.sound.playPhoneRingMumble();
+    } else {
+      this.sound.playUiClick();
+    }
+
+    const localRig = this.mpController.getLocalRig();
+    if (localRig) {
+      const bubble =
+        emoteId === 'phone'
+          ? '📱 Halo, bentar lagi ya...'
+          : emoteId === 'pose'
+            ? '📸 Cekrek gaya dulu!'
+            : emoteId === 'fan'
+              ? '🥵 Gerah banget!'
+              : '😌 Hehe mantap!';
+      this.emotes.spawnBubble(bubble, 'cream', localRig.root, 2.2);
+    }
+    this.mpController.broadcastLocalEmote(emoteId);
+  }
+
+  private updateMultiplayerFrame(dt: number): void {
+    this.mpSync.step(dt);
+    this.emotes.update(dt);
+    this.weddingCouple.update(this.elapsed);
+
+    if (this.mpLocalEmoteTimer > 0) {
+      this.mpLocalEmoteTimer = Math.max(0, this.mpLocalEmoteTimer - dt);
+      if (this.mpLocalEmoteTimer === 0) {
+        this.mpLocalEmoteAnim = null;
+      }
+    }
+
+    if (this.mpController.isBlackoutActive()) {
+      const flicker = Math.sin(this.elapsed * 26.0) > 0.72 ? 0.55 : 0.16;
+      this.hallGlow.intensity = flicker;
+    }
+
+    // Look input (always works so jailed players can watch around the cage)
+    const look = this.input.consumeLookDelta();
+    this.lastLookDeltaYaw = look.deltaYaw;
+    this.lastLookDeltaPitch = look.deltaPitch;
+    if (look.deltaYaw !== 0 || look.deltaPitch !== 0) {
+      this.cameraController.addLookDelta(look.deltaYaw, look.deltaPitch);
+    }
+
+    const role = this.mpController.getLocalRole();
+    const isCaught = this.mpController.isLocalCaught();
+    const isStunned = this.mpController.isLocalStunned();
+    const isMimic = this.mpController.isLocalMimicMode();
+    const move = this.input.getMovement();
+    const mag = Math.hypot(move.moveX, move.moveZ);
+    const canMove = !isCaught && !isStunned;
+    const isMoving = canMove && mag > 0.08;
+
+    const camYaw = this.cameraController.getYaw();
+    const sinY = Math.sin(camYaw);
+    const cosY = Math.cos(camYaw);
+    const forwardInput = -move.moveZ;
+    const rightInput = move.moveX;
+    const worldDirX = sinY * forwardInput - cosY * rightInput;
+    const worldDirZ = cosY * forwardInput + sinY * rightInput;
+
+    let maxSpeed = role === 'wo' ? (move.sprint ? 6.25 : 4.4) : move.sprint ? 6.05 : 4.2;
+    if (isMimic) {
+      // Exact NPC speed so Staff WO cannot tell Penyusup apart from the 15 AI NPCs!
+      maxSpeed = MP_NPC_MIMIC_SPEED;
+    }
+
+    const targetVx = isMoving ? worldDirX * maxSpeed : 0;
+    const targetVz = isMoving ? worldDirZ * maxSpeed : 0;
+    const accel = 1 - Math.exp(-15 * dt);
+    this.playerVelX = THREE.MathUtils.lerp(this.playerVelX, targetVx, accel);
+    this.playerVelZ = THREE.MathUtils.lerp(this.playerVelZ, targetVz, accel);
+
+    if (canMove) {
+      const nextX = this.playerPos.x + this.playerVelX * dt;
+      const nextZ = this.playerPos.z + this.playerVelZ * dt;
+      const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
+      this.playerPos.x = resolved.x;
+      this.playerPos.z = resolved.z;
+    } else if (isCaught) {
+      // Keep jailed Penyusup inside Pos Satpam cage
+      this.playerPos.x = POS_SATPAM_POS.x;
+      this.playerPos.z = POS_SATPAM_POS.z;
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+    }
+
+    if (this.cameraController.getMode() === 'fps') {
+      this.playerRotY = camYaw;
+    } else if (isMoving) {
+      const targetRot = Math.atan2(worldDirX, worldDirZ);
+      let deltaAngle = targetRot - this.playerRotY;
+      while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+      while (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
+      this.playerRotY += deltaAngle * (1 - Math.exp(-14 * dt));
+    }
+
+    if (isMoving) {
+      this.mpLocalEmoteAnim = null;
+      this.mpLocalEmoteTimer = 0;
+    }
+
+    // Determine authentic posture & animation state
+    let animState: AnimationState = 'idle';
+    if (isCaught || isStunned) {
+      animState = 'panic';
+    } else if (this.mpLocalEmoteAnim) {
+      animState = this.mpLocalEmoteAnim;
+    } else if (isMoving) {
+      if (isMimic) {
+        // Mimic mode ALWAYS uses clean NPC 'walk' posture!
+        animState = 'walk';
+      } else {
+        animState = move.sprint ? 'panic' : 'walk';
+      }
+    }
+
+    const emoteType = this.mpLocalEmoteAnim ?? 'none';
+
+    // Update nearby interactables & pickups for Penyusup
+    this.updateMultiplayerInteractContext(dt, move, role, isCaught, isStunned);
+
+    // Auto-escape check at Gapura Janur once all 4 tasks completed
+    if (role === 'penyusup' && !isCaught && this.mpController.areAllTasksCompleted()) {
+      const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+      if (gateZone?.markerPosition && this.distanceTo(gateZone.markerPosition) <= 2.0) {
+        this.mpController.reportLocalEscape();
+      }
+    }
+
+    // Step host/client MP controller (15 AI NPCs, 60 FPS interpolation, 10 Hz / 8 Hz sync)
+    this.mpController.update(dt, this.elapsed, this.playerPos, this.playerRotY, animState, emoteType);
+
+    // Sound, Map, VFX
+    const isSprinting = isMoving && move.sprint && !isMimic;
+    this.sound.updateContinuous(dt, isMoving, isSprinting, false, 0);
+    this.builtMap.update(dt, this.elapsed);
+    this.vfx.update(dt, this.elapsed, this.playerPos, 0, null, this.cameraController.getMode() === 'fps');
+
+    // Camera + Viewmodel
+    const isFps = this.cameraController.getMode() === 'fps';
+    this.cameraController.update({
+      dt,
+      elapsed: this.elapsed,
+      targetPos: this.playerPos,
+      velocityX: this.playerVelX,
+      velocityZ: this.playerVelZ,
+      suspicion: isStunned ? 80 : 0,
+      isSprinting,
+      isNodding: animState === 'nod',
+    });
+
+    this.viewModel.update({
+      dt,
+      elapsed: this.elapsed,
+      visible: isFps && !isCaught,
+      heldItem: this.mpController.getLocalHeldItem(),
+      animState,
+      isEating: false,
+      moveSpeedNorm: Math.hypot(this.playerVelX, this.playerVelZ) / 4.2,
+      suspicion: 0,
+      lookDeltaYaw: this.lastLookDeltaYaw,
+      lookDeltaPitch: this.lastLookDeltaPitch,
+    });
+
+    this.sunLight.position.set(this.playerPos.x + 8.5, 15, this.playerPos.z + 9.5);
+    this.sunLight.target.position.set(this.playerPos.x, 0, this.playerPos.z);
+
+    // Update Multiplayer HUD & toast timer
+    this.updateMultiplayerHud();
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0 && this.toastEl) {
+        this.toastEl.classList.remove('visible');
+      }
+    }
+    this.updateTelemetry(dt);
+  }
+
+  private updateMultiplayerInteractContext(
+    dt: number,
+    move: { moveX: number; moveZ: number },
+    role: MpRole,
+    isCaught: boolean,
+    isStunned: boolean,
+  ): void {
+    // Zone pill update
+    let foundZone: MapZoneConfig | null = null;
+    for (let i = 0; i < this.mapConfig.zones.length; i++) {
+      const z = this.mapConfig.zones[i];
+      if (
+        this.playerPos.x >= z.bounds.minX &&
+        this.playerPos.x <= z.bounds.maxX &&
+        this.playerPos.z >= z.bounds.minZ &&
+        this.playerPos.z <= z.bounds.maxZ
+      ) {
+        foundZone = z;
+        break;
+      }
+    }
+    this.currentZone = foundZone;
+    if (this.zonePillEl) {
+      const tr = i18nStore.t();
+      const zName = foundZone ? tr.zones[foundZone.id] ?? foundZone.label : tr.zoneDefault;
+      const zText = `📍 ${zName}`;
+      if (this.lastZoneText !== zText) {
+        this.lastZoneText = zText;
+        this.zonePillEl.textContent = zText;
+      }
+    }
+
+    // Staff WO context: Peluit Penangkap button!
+    if (role === 'wo') {
+      this.syncHoldRingUi(false, 0, '');
+      const snap = this.mpController.getHudSnapshot();
+      if (isStunned) {
+        this.input.setInteractContext(`😵 Stun ${Math.ceil(snap.stunRemaining)}d`, false);
+      } else {
+        this.input.setInteractContext(`🎺 Peluit (${snap.whistleCharges}/3)`, false);
+      }
+      return;
+    }
+
+    if (isCaught) {
+      this.syncHoldRingUi(false, 0, '');
+      this.input.setInteractContext('🔒 Pos Satpam', false);
+      return;
+    }
+
+    // Penyusup: scan nearest pickups, fuse box, organ stage, Pos Satpam rescue, and Gapura exit
+    let bestPickup: WorldPickupHandle | null = null;
+    let bestDistSq = 2.4 * 2.4;
+    for (let i = 0; i < this.builtMap.pickups.length; i++) {
+      const p = this.builtMap.pickups[i];
+      if (p.collected) continue;
+      if (p.config.itemType === 'name_tag') continue;
+      const dx = p.config.position.x - this.playerPos.x;
+      const dz = p.config.position.z - this.playerPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestPickup = p;
+      }
+    }
+    this.nearestPickup = bestPickup;
+
+    let bestInter: WorldInteractableConfig | null = null;
+    if (this.mapConfig.interactables) {
+      let bestInterSq = 2.45 * 2.45;
+      for (let i = 0; i < this.mapConfig.interactables.length; i++) {
+        const it = this.mapConfig.interactables[i];
+        if (it.kind !== 'fuse_box') continue;
+        const dx = it.position.x - this.playerPos.x;
+        const dz = it.position.z - this.playerPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestInterSq) {
+          bestInterSq = dSq;
+          bestInter = it;
+        }
+      }
+    }
+    this.nearestInteractable = bestInter;
+
+    this.nearOrganStage = this.playerPos.distanceToSquared(this.organStagePos) <= 3.15 * 3.15;
+
+    const canRescue =
+      this.mpController.getJailedTeammatesCount() > 0 &&
+      this.playerPos.distanceTo(POS_SATPAM_POS) <= 3.1;
+    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+    const nearEscape =
+      this.mpController.areAllTasksCompleted() &&
+      gateZone?.markerPosition !== undefined &&
+      this.distanceTo(gateZone.markerPosition) <= 2.75;
+
+    // Tactile Hold-to-Rescue Pos Satpam (2.2s)
+    const standingStill = Math.hypot(move.moveX, move.moveZ) < 0.28;
+    if (canRescue && this.input.isInteractHeld() && standingStill) {
+      this.mpRescueProgress += dt;
+      const pct = Math.min(1, this.mpRescueProgress / 2.2);
+      this.syncHoldRingUi(true, pct, '🔓 Membobol Pos Satpam...');
+      if (this.mpRescueProgress >= 2.2) {
+        this.mpRescueProgress = 0;
+        this.syncHoldRingUi(false, 0, '');
+        this.mpController.triggerJailRescue();
+      }
+      this.input.setInteractContext('🔓 Tahan Bobol!', true);
+      return;
+    } else if (this.mpRescueProgress > 0) {
+      this.mpRescueProgress = Math.max(0, this.mpRescueProgress - dt * 1.5);
+      if (this.mpRescueProgress === 0) this.syncHoldRingUi(false, 0, '');
+    }
+
+    // Tactile Hold-to-Complete Heist Pickups (Buffet 1.2s, Tupperware 3.0s, Zuppa 3.0s)
+    if (bestPickup && this.input.isInteractHeld() && standingStill) {
+      const t = bestPickup.config.itemType;
+      const req = t === 'food_plate' || t === 'sirup_glass' ? 1.2 : 3.0;
+      if (this.holdTargetPickup !== bestPickup) {
+        this.holdTargetPickup = bestPickup;
+        this.holdProgress = 0;
+        this.holdRustleAccum = 0.25;
+      }
+      this.holdProgress += dt;
+      this.holdRustleAccum += dt;
+      if (this.holdRustleAccum >= 0.44) {
+        this.holdRustleAccum = 0;
+        this.sound.playPackRustle(t !== 'kresek_loot');
+      }
+      const label =
+        t === 'zuppa_soup'
+          ? '🍲 Menyendok Zuppa Emas...'
+          : t === 'kresek_loot'
+            ? '🥡 Membungkus Tupperware...'
+            : '🍽️ Mencicipi Prasmanan...';
+      this.syncHoldRingUi(true, Math.min(1, this.holdProgress / req), label);
+
+      if (this.holdProgress >= req) {
+        this.holdProgress = 0;
+        this.holdTargetPickup = null;
+        this.syncHoldRingUi(false, 0, '');
+
+        if (t === 'food_plate' || t === 'sirup_glass') {
+          this.mpController.equipLocalHeldItem(t);
+          this.mpController.reportObjectiveCompleted('buffet');
+        } else if (t === 'kresek_loot') {
+          bestPickup.collected = true;
+          bestPickup.mesh.visible = false;
+          this.mpController.equipLocalHeldItem('kresek_loot');
+          this.mpController.reportObjectiveCompleted('tupperware');
+        } else if (t === 'zuppa_soup') {
+          bestPickup.collected = true;
+          bestPickup.mesh.visible = false;
+          this.mpController.equipLocalHeldItem('zuppa_soup');
+          this.mpController.reportObjectiveCompleted('zuppa');
+        }
+      }
+    } else if (this.holdProgress > 0) {
+      this.holdProgress = Math.max(0, this.holdProgress - dt * 1.5);
+      if (this.holdProgress === 0) {
+        this.holdTargetPickup = null;
+        this.syncHoldRingUi(false, 0, '');
+      }
+    }
+
+    // Set Primary Interact Button label
+    if (nearEscape) {
+      this.input.setInteractContext('🚪 Kabur Janur!', false);
+    } else if (canRescue) {
+      this.input.setInteractContext('🔓 Tahan Bobol!', true);
+    } else if (bestPickup) {
+      const t = bestPickup.config.itemType;
+      const lbl =
+        t === 'zuppa_soup'
+          ? '🍲 Tahan Zuppa!'
+          : t === 'kresek_loot'
+            ? '🥡 Tahan Bungkus!'
+            : '🍽️ Tahan Cicipi!';
+      this.input.setInteractContext(lbl, true);
+    } else if (bestInter?.kind === 'fuse_box') {
+      this.input.setInteractContext('⚡ Matikan Listrik!', false);
+    } else if (this.nearOrganStage) {
+      this.input.setInteractContext('🔊 Koplo Remix!', false);
+    } else {
+      this.input.setInteractContext(null, false);
+    }
+  }
+
+  private updateMultiplayerHud(): void {
+    const snap = this.mpController.getHudSnapshot();
+    const timeStr = formatMatchTime(Math.ceil(snap.timeRemaining));
+    const obMask =
+      (snap.objectives.buffet ? 1 : 0) +
+      (snap.objectives.tupperware ? 2 : 0) +
+      (snap.objectives.sabotage ? 4 : 0) +
+      (snap.objectives.zuppa ? 8 : 0);
+
+    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isCaught}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}`;
+    if (renderKey === this.mpLastHudRenderKey) return;
+    this.mpLastHudRenderKey = renderKey;
+
+    if (this.mpHudEl) {
+      const isWo = snap.role === 'wo';
+      const chargesHtml = Array.from({ length: snap.maxWhistleCharges }, (_, i) =>
+        i < snap.whistleCharges ? '🎺' : '❌',
+      ).join(' ');
+
+      const taskChips = [
+        { done: snap.objectives.buffet, label: '🍢 Prasmanan' },
+        { done: snap.objectives.tupperware, label: '🥡 Tupperware' },
+        { done: snap.objectives.sabotage, label: '⚡ Sabotase' },
+        { done: snap.objectives.zuppa, label: '🍲 Zuppa Emas' },
+      ]
+        .map(
+          (t) =>
+            `<span class="mp-task-chip ${t.done ? 'done' : ''}">${t.done ? '✅' : '○'} ${t.label}</span>`,
+        )
+        .join('');
+
+      this.mpHudEl.innerHTML = `
+        <div class="mp-hud-top-row">
+          <span class="mp-hud-role-pill ${isWo ? 'role-wo' : 'role-penyusup'}">
+            ${isWo ? '🕶️ STAFF WO' : '🥷 PENYUSUP'}
+          </span>
+          <span class="mp-hud-timer-pill ${snap.timeRemaining <= 30 ? 'urgent' : ''}">
+            ⏱️ ${timeStr}
+          </span>
+          <span class="mp-hud-count-pill">
+            🥷 ${snap.alivePenyusupCount}/${snap.totalPenyusupCount}${snap.jailedCount > 0 ? ` • 🔒 ${snap.jailedCount}` : ''}
+          </span>
+        </div>
+        ${
+          isWo
+            ? `
+          <div class="mp-hud-wo-bar">
+            <span>Nyawa Salah Tangkap:</span>
+            <span class="mp-whistle-hearts">${chargesHtml} (${snap.whistleCharges}/3)</span>
+          </div>
+        `
+            : `
+          <div class="mp-hud-tasks-row">
+            ${
+              snap.allTasksDone
+                ? `<span class="mp-task-chip escape-now">🚪 SEMUA MISI SELESAI — KABUR LEWAT GAPURA JANUR!</span>`
+                : taskChips
+            }
+          </div>
+        `
+        }
+      `;
+    }
+
+    if (this.mpMimicBtnEl) {
+      const showMimic = snap.role === 'penyusup' && !snap.isCaught;
+      this.mpMimicBtnEl.style.display = showMimic ? 'inline-flex' : 'none';
+      if (showMimic) {
+        this.mpMimicBtnEl.classList.toggle('active', snap.isMimicMode);
+        this.mpMimicBtnEl.classList.toggle('mint', snap.isMimicMode);
+        this.mpMimicBtnEl.innerHTML = snap.isMimicMode
+          ? '🚶 Jalan Santai: ON [C]'
+          : '🚶 Jalan Santai [C]';
+      }
+    }
+
+    if (this.mpStatusBannerEl) {
+      if (snap.isStunned) {
+        this.mpStatusBannerEl.style.display = 'block';
+        this.mpStatusBannerEl.className = 'mp-status-banner tone-stun';
+        this.mpStatusBannerEl.textContent = `😵 MAAF SALAH ORANG! Stun ${Math.ceil(snap.stunRemaining)} detik... (Sisa Peluit: ${snap.whistleCharges}/3)`;
+      } else if (snap.isCaught) {
+        this.mpStatusBannerEl.style.display = 'block';
+        this.mpStatusBannerEl.className = 'mp-status-banner tone-jailed';
+        this.mpStatusBannerEl.textContent =
+          '🚨 KAMU DI POS SATPAM! Tunggu rekan Penyusup membobol kunci kurungan!';
+      } else {
+        this.mpStatusBannerEl.style.display = 'none';
+      }
+    }
+  }
+
+  private readonly handleBeforeUnload = (): void => {
+    void this.mpSync.disconnect();
+  };
+
+  private readonly handleResize = (): void => {
+    const w = this.container.clientWidth;
+    const h = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+}

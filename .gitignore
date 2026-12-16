@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Production build output
+dist/
+
+# Local environment secrets
+.env
+.env.local
+.env.*.local
+
+# Capacitor native generated folders (re-created via npx cap add / sync)
+android/
+ios/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# IDE / Editor
+.vscode/
+.idea/

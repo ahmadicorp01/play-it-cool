@@ -39,11 +39,22 @@ import {
 } from '../systems/MissionSystem';
 import { SuspicionSystem } from '../systems/SuspicionSystem';
 import { EmoteSystem, type TacticalEmoteId } from '../systems/EmoteSystem';
-import { AISystem, clampOutsidePelaminan } from '../systems/AISystem';
+import {
+  AISystem,
+  WEDDING_CHAIR_SPOTS,
+  clampOutsidePelaminan,
+  type WeddingChairSpot,
+} from '../systems/AISystem';
+import {
+  DisguiseSystem,
+  applyDisguiseToRig,
+  type DisguiseId,
+} from '../systems/DisguiseSystem';
 import { GameStateManager, formatMatchTime } from '../systems/GameStateManager';
 import { WeddingEventDirector } from '../systems/WeddingEventDirector';
 import { MainMenuOverlay } from '../ui/MainMenuOverlay';
 import { PrologueOverlay } from '../ui/PrologueOverlay';
+import { GameIcons } from '../ui/GameIcons';
 import {
   MP_QUICK_CHAT_LINES,
   SupabaseStateSync,
@@ -122,6 +133,7 @@ export class KondanganGameScene {
   private readonly vfx: VFXManager;
   private readonly missions = new MissionSystem();
   private readonly suspicion = new SuspicionSystem();
+  private readonly disguise = new DisguiseSystem();
   private readonly emotes: EmoteSystem;
   private readonly ai: AISystem;
   private readonly gameState: GameStateManager;
@@ -207,8 +219,26 @@ export class KondanganGameScene {
   private readonly organStagePos = new THREE.Vector3(9.8, 0, 6.8);
   private readonly sideExitPos = new THREE.Vector3(-9.4, 0, 11.4);
   private readonly pelaminanPromptPos = new THREE.Vector3(0, 0, -13.4);
+  private readonly kruRackPos = new THREE.Vector3(-20.8, 0, -12.6);
+  private readonly woLockerSwapPos = new THREE.Vector3(-23.3, 0, -17.3);
+  private readonly souvenirBoxPos = new THREE.Vector3(2.5, 0, 11.4);
+  private readonly mabarSwapBoothPos = new THREE.Vector3(-15.8, 0, -17.4);
   private lockdownBarrierMesh: THREE.Group | null = null;
   private viralSpotlightMesh: THREE.Mesh | null = null;
+  private souvenirBoxMesh: THREE.Group | null = null;
+  private soloSeatedChair: WeddingChairSpot | null = null;
+  private soloSitCaughtMidChase = false;
+  private crowdBlendTimer = 0;
+  private npcBumpCount = 0;
+  private npcBumpCooldown = 0;
+  private npcCoolBarkCooldown = 0;
+  private kruVipWarnCooldown = 0;
+  private woSuitHoldProgress = 0;
+  private nearKruRack = false;
+  private nearWoLockerSwap = false;
+  private nearSouvenirBox = false;
+  private nearEmptySoloChair: WeddingChairSpot | null = null;
+  private nearCrowdBlend = false;
   private organRemixTimer = 0;
   private organRemixCooldown = 0;
   private nearOrganStage = false;
@@ -242,6 +272,8 @@ export class KondanganGameScene {
   private priorityLabelEl: HTMLSpanElement | null = null;
   private missionHeaderEl: HTMLSpanElement | null = null;
   private missionListEl: HTMLUListElement | null = null;
+  private missionSideListEl: HTMLUListElement | null = null;
+  private missionSideCountEl: HTMLSpanElement | null = null;
   private suspicionShellEl: HTMLDivElement | null = null;
   private budiMoodFaceEl: HTMLDivElement | null = null;
   private suspicionTitleEl: HTMLSpanElement | null = null;
@@ -253,6 +285,7 @@ export class KondanganGameScene {
   private hudMuteBtn: HTMLButtonElement | null = null;
   private hudLangBtn: HTMLButtonElement | null = null;
   private hudQualBtn: HTMLButtonElement | null = null;
+  private hudFullscreenBtn: HTMLButtonElement | null = null;
   private hudMenuBtn: HTMLButtonElement | null = null;
   private toastEl: HTMLDivElement | null = null;
   private toastTimer = 0;
@@ -328,6 +361,7 @@ export class KondanganGameScene {
 
     this.cameraController = new CameraController(this.camera, 'fps');
     this.cameraController.setWorldBounds(mapConfig.bounds);
+    this.cameraController.setCollisionSystem(this.collision);
 
     // Multi-Zone Lighting Mood (STRICTLY 1 shadow caster 1024px — crisp shadows, glowing warm bulbs, distinct zones!)
     this.hemiLight = new THREE.HemisphereLight(0xffdfb0, 0x5c3e2b, 0.78);
@@ -672,6 +706,7 @@ export class KondanganGameScene {
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
+    document.addEventListener('fullscreenchange', this.handleFullscreenChange);
   }
 
   private positionBudiForMenuShowcase(): void {
@@ -734,11 +769,20 @@ export class KondanganGameScene {
     guestSpawns.forEach((sp, idx) => {
       const rig = createCharacter('guest_npc', {
         variantIndex: sp.variantIndex ?? idx % 3,
-        displayName: `Tamu #${idx + 1}`,
+        displayName: sp.isKruKatering ? `Kru Katering #${idx + 1}` : `Tamu #${idx + 1}`,
+        isKruKatering: sp.isKruKatering,
       });
       rig.root.position.set(sp.position.x, sp.position.y, sp.position.z);
       rig.root.rotation.y = sp.rotationY;
       this.scene.add(rig.root);
+
+      // Give Kru Katering NPCs a catering tray prop as they restock between Kitchen & Buffet!
+      if (sp.isKruKatering) {
+        const tray = createProp('food_plate');
+        tray.scale.setScalar(0.48);
+        tray.position.set(0.02, -0.02, 0.08);
+        rig.heldItemSocket.add(tray);
+      }
 
       const initialAnim = sp.initialAnimation ?? 'idle';
       const animator = new CharacterAnimator(rig, initialAnim, idx * 0.73);
@@ -746,6 +790,9 @@ export class KondanganGameScene {
       if (isSeated) {
         animator.setSeated(true);
       }
+
+      const baseSpeed = sp.isKruKatering ? 1.82 : 1.44;
+      const speedVar = ((idx % 5) - 2) * 0.09;
 
       this.ambientNpcs.push({
         id: sp.id,
@@ -759,7 +806,7 @@ export class KondanganGameScene {
           initialAnim === 'walk'
             ? AMBIENT_IDLE_POOL[idx % AMBIENT_IDLE_POOL.length]
             : initialAnim,
-        moveSpeed: 1.5 + (idx % 3) * 0.2,
+        moveSpeed: Math.max(1.25, baseSpeed + speedVar),
         seated: isSeated,
         baseRotY: sp.rotationY,
       });
@@ -827,6 +874,7 @@ export class KondanganGameScene {
     this.unsubI18n();
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
     void this.mpSync.disconnect();
     this.mpController.dispose();
     this.mpLobby.dispose();
@@ -857,6 +905,16 @@ export class KondanganGameScene {
     this.sound.unlock();
     this.missions.reset();
     this.suspicion.reset();
+    this.disguise.reset();
+    applyDisguiseToRig(this.playerRig, 'batik_tamu');
+    this.soloSeatedChair = null;
+    this.soloSitCaughtMidChase = false;
+    this.playerAnimator.setSeated(false);
+    this.crowdBlendTimer = 0;
+    this.npcBumpCount = 0;
+    this.npcBumpCooldown = 0;
+    this.woSuitHoldProgress = 0;
+    if (this.souvenirBoxMesh) this.souvenirBoxMesh.visible = true;
     this.emotes.reset();
     this.ai.reset();
     this.eventDirector.reset();
@@ -1092,6 +1150,93 @@ export class KondanganGameScene {
     vCone.visible = false;
     this.scene.add(vCone);
     this.viralSpotlightMesh = vCone;
+
+    // 3. Glowing Clothes Rack in Zone 3 Dapur Katering (Outfit 2: kru_katering White Apron + Chef Cap!)
+    const rack = new THREE.Group();
+    rack.position.copy(this.kruRackPos);
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xcbd2db, roughness: 0.28, metalness: 0.72 });
+    const apronMat = new THREE.MeshStandardMaterial({ color: 0xfdfbf6, roughness: 0.48 });
+    for (const sx of [-0.52, 0.52]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 1.55, 10), metalMat);
+      post.position.set(sx, 0.78, 0);
+      rack.add(post);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.52), metalMat);
+      foot.position.set(sx, 0.025, 0);
+      rack.add(foot);
+    }
+    const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 1.12, 10), metalMat);
+    topBar.rotation.z = Math.PI / 2;
+    topBar.position.set(0, 1.52, 0);
+    rack.add(topBar);
+    // Hanging white catering aprons
+    for (const ax of [-0.22, 0.22]) {
+      const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.72, 0.06), apronMat);
+      cloth.position.set(ax, 1.06, 0);
+      rack.add(cloth);
+    }
+    const rackRingGeo = new THREE.RingGeometry(0.62, 0.78, 28);
+    rackRingGeo.rotateX(-Math.PI / 2);
+    const rackRing = new THREE.Mesh(
+      rackRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffd65a,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    rackRing.position.y = 0.04;
+    rack.add(rackRing);
+    this.scene.add(rack);
+
+    // 4. Glowing Locker Swap Ring in Zone 3 WO Locker (Outfit 3: staff_wo Black Blazer + Sunglasses, 2.5s hold!)
+    const lockerRingGeo = new THREE.RingGeometry(0.55, 0.72, 28);
+    lockerRingGeo.rotateX(-Math.PI / 2);
+    const lockerRing = new THREE.Mesh(
+      lockerRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x74ceff,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    lockerRing.position.set(this.woLockerSwapPos.x, 0.04, this.woLockerSwapPos.z);
+    this.scene.add(lockerRing);
+
+    // 5. Shiny Kotak Souvenir VIP near Reception Desk (Bonus 4 Side Quest!)
+    const souv = new THREE.Group();
+    souv.position.set(this.souvenirBoxPos.x, 0.02, this.souvenirBoxPos.z);
+    const boxMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.32, 0.36),
+      new THREE.MeshStandardMaterial({ color: 0xffd152, roughness: 0.24, metalness: 0.55 }),
+    );
+    boxMesh.position.y = 0.16;
+    souv.add(boxMesh);
+    const ribbonMat = new THREE.MeshStandardMaterial({ color: 0xe63c35, roughness: 0.38 });
+    const ribA = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.07), ribbonMat);
+    ribA.position.y = 0.16;
+    const ribB = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.38), ribbonMat);
+    ribB.position.y = 0.16;
+    souv.add(ribA, ribB);
+    const souvRingGeo = new THREE.RingGeometry(0.34, 0.46, 24);
+    souvRingGeo.rotateX(-Math.PI / 2);
+    const souvRing = new THREE.Mesh(
+      souvRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffe26a,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    souvRing.position.y = 0.02;
+    souv.add(souvRing);
+    this.scene.add(souv);
+    this.souvenirBoxMesh = souv;
   }
 
   private returnToMainMenu(): void {
@@ -1104,6 +1249,16 @@ export class KondanganGameScene {
     this.gameState.enterMenu();
     this.missions.reset();
     this.suspicion.reset();
+    this.disguise.reset();
+    applyDisguiseToRig(this.playerRig, 'batik_tamu');
+    this.soloSeatedChair = null;
+    this.soloSitCaughtMidChase = false;
+    this.playerAnimator.setSeated(false);
+    this.crowdBlendTimer = 0;
+    this.npcBumpCount = 0;
+    this.npcBumpCooldown = 0;
+    this.woSuitHoldProgress = 0;
+    if (this.souvenirBoxMesh) this.souvenirBoxMesh.visible = true;
     this.emotes.reset();
     this.ai.reset();
     this.eventDirector.reset();
@@ -1282,13 +1437,18 @@ export class KondanganGameScene {
       dt,
       elapsed: this.elapsed,
       playerPos: this.playerPos,
-      playerEyeHeight: 1.15,
+      playerRotY: this.playerRotY,
+      playerEyeHeight: this.soloSeatedChair ? 0.92 : 1.15,
       playerAlertBoost,
       woHighAlert: this.missions.isWoHighAlert(),
       suspicion: this.suspicion.getValue(),
       hasNameTag: this.missions.hasDisguiseTag(),
+      disguiseId: this.disguise.getCurrent(),
       playerFakeCalling: this.emotes.isFakeCalling(),
       playerActivelyEating: isEatingNow,
+      playerSeated: this.soloSeatedChair !== null,
+      playerSitCaughtMidChase: this.soloSitCaughtMidChase,
+      playerCrowdBlending: this.crowdBlendTimer > 0.05,
       playerHidden: this.activeHidingSpot !== null,
       hideCaught: this.hideCaught,
       isBlackoutActive: this.blackoutTimer > 0,
@@ -1300,6 +1460,14 @@ export class KondanganGameScene {
       neighbors: this.neighborsPool,
     });
     this.lastPlayerInWoCone = aiOut.playerInWoVisionCone || aiOut.dikaSpottedPlayer;
+
+    if (isPlaying && aiOut.starePenaltyTriggered) {
+      this.suspicion.addInstant(12);
+      this.sound.playBuffPenalty();
+      this.cameraController.triggerShake(0.14, 0.22);
+      this.vfx.spawnComicPopup('+12% CURIGA!', 'alert', this.playerPos);
+      this.showToast('👀 Jangan melototin Staff WO terlalu dekat! (+12% Curiga)');
+    }
 
     if (isPlaying && aiOut.playerInWoVisionCone && !this.prevDetectingWo && !isEatingNow) {
       this.sound.playAlert();
@@ -1504,7 +1672,22 @@ export class KondanganGameScene {
 
     const move = this.input.getMovement();
     const mag = Math.hypot(move.moveX, move.moveZ);
-    const isMoving = mag > 0.08 && !isActivelyEating;
+
+    if (this.crowdBlendTimer > 0) {
+      this.crowdBlendTimer = Math.max(0, this.crowdBlendTimer - dt);
+      if (mag > 0.14) this.crowdBlendTimer = 0;
+    }
+    if (this.npcBumpCooldown > 0) this.npcBumpCooldown = Math.max(0, this.npcBumpCooldown - dt);
+    if (this.npcCoolBarkCooldown > 0) this.npcCoolBarkCooldown = Math.max(0, this.npcCoolBarkCooldown - dt);
+    if (this.kruVipWarnCooldown > 0) this.kruVipWarnCooldown = Math.max(0, this.kruVipWarnCooldown - dt);
+
+    // Moving WASD / joystick while seated smoothly stands Budi back up into the open aisle!
+    if (this.soloSeatedChair && mag > 0.18) {
+      this.standUpFromSoloChair(false);
+    }
+
+    const isSeated = this.soloSeatedChair !== null;
+    const isMoving = !isSeated && mag > 0.08 && !isActivelyEating;
 
     const camYaw = this.cameraController.getYaw();
     const sinY = Math.sin(camYaw);
@@ -1527,12 +1710,54 @@ export class KondanganGameScene {
     this.playerVelX = THREE.MathUtils.lerp(this.playerVelX, targetVx, accel);
     this.playerVelZ = THREE.MathUtils.lerp(this.playerVelZ, targetVz, accel);
 
-    const nextX = this.playerPos.x + this.playerVelX * dt;
-    const nextZ = this.playerPos.z + this.playerVelZ * dt;
+    if (!isSeated) {
+      const nextX = this.playerPos.x + this.playerVelX * dt;
+      const nextZ = this.playerPos.z + this.playerVelZ * dt;
 
-    const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
-    this.playerPos.x = resolved.x;
-    this.playerPos.z = resolved.z;
+      const resolved = this.collision.resolveCircle(nextX, nextZ, 0.38, this.colScratch);
+      this.playerPos.x = resolved.x;
+      this.playerPos.z = resolved.z;
+
+      // Act Normal Trigger: Bumping repeatedly into NPCs triggers glare + "Woy jalan liat-liat Mas!" (+8% suspicion)
+      if (isMoving && this.npcBumpCooldown <= 0) {
+        for (let i = 0; i < this.ambientNpcs.length; i++) {
+          const g = this.ambientNpcs[i];
+          if (g.seated) continue;
+          const dxB = this.playerPos.x - g.rig.root.position.x;
+          const dzB = this.playerPos.z - g.rig.root.position.z;
+          if (dxB * dxB + dzB * dzB < 0.72 * 0.72) {
+            this.npcBumpCount++;
+            this.npcBumpCooldown = 1.6;
+            if (this.npcBumpCount >= 2) {
+              this.npcBumpCount = 0;
+              this.npcBumpCooldown = 4.5;
+              g.rig.root.rotation.y = Math.atan2(dxB, dzB);
+              g.waitTimer = Math.max(g.waitTimer, 2.2);
+              this.emotes.spawnBubble('Woy jalan liat-liat Mas!', 'alert', g.rig.root, 2.6);
+              this.suspicion.addInstant(8);
+              this.sound.playBuffPenalty();
+              this.vfx.spawnComicPopup('+8% NABRAK!', 'warn', this.playerPos);
+            }
+            break;
+          }
+        }
+      }
+    } else {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+      this.playerRotY = this.soloSeatedChair!.faceRotY;
+    }
+
+    // Act Normal: Wearing Kru Katering apron inside VIP Lounge triggers comedic warning!
+    if (
+      this.disguise.getCurrent() === 'kru_katering' &&
+      this.currentZone?.kind === 'vip_zuppa' &&
+      aiOut.playerInWoVisionCone &&
+      this.kruVipWarnCooldown <= 0
+    ) {
+      this.kruVipWarnCooldown = 6.0;
+      this.showToast('👨‍🍳 "Loh koki kok masuk VIP?!" — Ganti ke Jas Staf WO atau kabur!');
+    }
 
     // Act 4 Physical Front Gate Lockdown Barrier: blocks leaving through Front Gate until Big Distraction clears it!
     if (this.missions.isLockdownActive() && Math.abs(this.playerPos.x) < 3.0 && this.playerPos.z > 9.95) {
@@ -1595,11 +1820,20 @@ export class KondanganGameScene {
       this.currentZone?.kind === 'kitchen_back' ||
       this.currentZone?.kind === 'wo_locker' ||
       (this.currentZone?.kind === 'vip_zuppa' && !this.missions.hasDisguiseTag());
-    if (isActivelyEating) {
+    if (isSeated) {
+      this.playerAnimator.setSeated(true);
+      this.playerAnimator.setState('sit');
+    } else if (isActivelyEating) {
+      this.playerAnimator.setSeated(false);
       this.playerAnimator.setState('eat');
+    } else if (this.crowdBlendTimer > 0.05) {
+      this.playerAnimator.setSeated(false);
+      this.playerAnimator.setState('nod');
     } else if (emoteOverride) {
+      this.playerAnimator.setSeated(false);
       this.playerAnimator.setState(emoteOverride);
     } else if (isMoving) {
+      this.playerAnimator.setSeated(false);
       if (move.sprint) {
         this.playerAnimator.setState('panic');
       } else if (inStealthWing || mag < 0.55) {
@@ -1608,11 +1842,19 @@ export class KondanganGameScene {
         this.playerAnimator.setState('walk');
       }
     } else {
+      this.playerAnimator.setSeated(false);
       this.playerAnimator.setState('idle');
     }
 
     const isWalkingNormally = isMoving && !move.sprint;
     this.missions.update(dt, isActivelyEating, isWalkingNormally);
+
+    // Strictly synchronize held food/drink prop cleanup immediately on expiry!
+    if (this.equippedItemType === 'food_plate' && !this.missions.canEatPlate()) {
+      this.equipHandheldProp(this.missions.isCarryingZuppa() ? 'zuppa_soup' : 'none');
+    } else if (this.equippedItemType === 'sirup_glass' && !this.missions.hasSirupShield()) {
+      this.equipHandheldProp(this.missions.isCarryingZuppa() ? 'zuppa_soup' : 'none');
+    }
 
     const isSprinting = isMoving && move.sprint;
     let sprintingNearNpc = false;
@@ -1638,9 +1880,16 @@ export class KondanganGameScene {
       isSprintingNearNpc: sprintingNearNpc,
       inWoVisionCone: aiOut.playerInWoVisionCone,
       inVipZone: this.currentZone?.kind === 'vip_zuppa',
+      inKitchenZone:
+        this.currentZone?.kind === 'kitchen_back' || this.currentZone?.kind === 'wo_locker',
       hasNameTag: this.missions.hasDisguiseTag(),
+      disguiseId: this.disguise.getCurrent(),
+      enforcerSpottedBluff: aiOut.enforcerSpottedBluff,
       carryingZuppa: this.missions.isCarryingZuppa(),
       isActivelyEating,
+      isSeated,
+      sitCaughtMidChase: this.soloSitCaughtMidChase,
+      isCrowdBlending: this.crowdBlendTimer > 0.05,
       hasSirupShield: this.missions.hasSirupShield(),
       isWalkingNormally,
       hasCoolDownBuff: this.emotes.hasCoolDownBuff(),
@@ -1908,44 +2157,91 @@ export class KondanganGameScene {
       ((foundZone?.kind === 'entrance_gate' && this.distanceTo(foundZone.markerPosition) <= 2.6) ||
         this.playerPos.distanceTo(this.sideExitPos) <= 2.4);
 
+    // Detect Hitman-Lite Disguise Stations, Bonus Souvenir Box, Universal Empty Chairs & Crowd Blend!
+    this.nearKruRack =
+      !this.activeHidingSpot &&
+      !this.soloSeatedChair &&
+      this.playerPos.distanceTo(this.kruRackPos) <= 2.25;
+    this.nearWoLockerSwap =
+      !this.activeHidingSpot &&
+      !this.soloSeatedChair &&
+      this.disguise.getCurrent() !== 'staff_wo' &&
+      this.playerPos.distanceTo(this.woLockerSwapPos) <= 2.25;
+    this.nearSouvenirBox =
+      !this.activeHidingSpot &&
+      !this.soloSeatedChair &&
+      !this.missions.isSideQuestDone('souvenir_vip') &&
+      this.playerPos.distanceTo(this.souvenirBoxPos) <= 2.15;
+    this.nearEmptySoloChair =
+      !this.activeHidingSpot && !this.soloSeatedChair
+        ? this.findNearestEmptySoloChair(this.playerPos.x, this.playerPos.z)
+        : null;
+    this.nearCrowdBlend =
+      !this.activeHidingSpot &&
+      !this.soloSeatedChair &&
+      this.isNearSoloChattingNpcs(this.playerPos.x, this.playerPos.z);
+
+    // Handle 2.5s Hold-to-Swap for Outfit 3 (Jas Staf WO) at WO Locker!
+    if (this.nearWoLockerSwap && this.input.isInteractHeld()) {
+      this.woSuitHoldProgress += dt;
+      this.syncHoldRingUi(true, Math.min(1, this.woSuitHoldProgress / 2.5), '🕶️ Ganti Jas Staf WO...');
+      if (this.woSuitHoldProgress >= 2.5) {
+        this.woSuitHoldProgress = 0;
+        this.syncHoldRingUi(false, 0, '');
+        this.swapSoloDisguise('staff_wo');
+      }
+    } else if (this.woSuitHoldProgress > 0) {
+      this.woSuitHoldProgress = 0;
+      if (!this.holdTargetPickup) {
+        this.syncHoldRingUi(false, 0, '');
+      }
+    }
+
     if (this.activeHidingSpot) {
-      this.input.setInteractContext(tr.interactUnhide, false);
+      this.input.setInteractContext('KELUAR', false);
+    } else if (this.soloSeatedChair) {
+      this.input.setInteractContext('BERDIRI', false);
     } else if (this.nearViralPelaminan) {
-      this.input.setInteractContext(tr.interactSingGalau, false);
+      this.input.setInteractContext('NYANYI', false);
+    } else if (this.nearWoLockerSwap) {
+      this.input.setInteractContext('GANTI BAJU', true);
+    } else if (this.nearKruRack) {
+      this.input.setInteractContext('GANTI BAJU', false);
+    } else if (this.nearSouvenirBox) {
+      this.input.setInteractContext('SOUVENIR', false);
     } else if (bestPickup) {
       const needsHold =
         bestPickup.config.itemType === 'kresek_loot' ||
         bestPickup.config.itemType === 'zuppa_soup';
-      const isId = i18nStore.getLang() === 'id';
-      this.input.setInteractContext(
-        needsHold
-          ? bestPickup.config.itemType === 'zuppa_soup'
-            ? isId
-              ? 'Tahan Sendok!'
-              : 'Hold Scoop!'
-            : isId
-              ? 'Tahan Bungkus!'
-              : 'Hold Pack!'
-          : bestPickup.config.label.split(' ')[0] + '!',
-        needsHold,
-      );
+      const itemType = bestPickup.config.itemType;
+      const lbl = itemType === 'name_tag' ? 'GANTI BAJU' : 'AMBIL';
+      this.input.setInteractContext(lbl, needsHold);
     } else if (this.nearOrganStage) {
-      this.input.setInteractContext(tr.interactOrganRemix, false);
+      this.input.setInteractContext('SABOTASE', false);
     } else if (bestInter) {
       this.input.setInteractContext(
-        bestInter.kind === 'fuse_box' ? tr.interactFuseBox : tr.interactReadClue,
+        bestInter.kind === 'fuse_box' ? 'SABOTASE' : 'BACA',
         false,
       );
     } else if (bestHide) {
-      this.input.setInteractContext(tr.interactHide, false);
+      this.input.setInteractContext('NGUMPET', false);
     } else if (this.nearKangParkir) {
-      this.input.setInteractContext(tr.interactDistractParkir, false);
+      this.input.setInteractContext(
+        this.missions.hasSirupShield() && !this.missions.isSideQuestDone('sogok_parkir')
+          ? 'SOGOK SIRUP'
+          : 'ALIHKAN',
+        false,
+      );
     } else if (nearReception) {
-      this.input.setInteractContext(tr.interactDropAmplop, false);
+      this.input.setInteractContext('AMPLOP', false);
     } else if (nearEscape) {
-      this.input.setInteractContext(tr.interactEscape, false);
+      this.input.setInteractContext('KABUR', false);
+    } else if (this.nearEmptySoloChair) {
+      this.input.setInteractContext('DUDUK', false);
+    } else if (this.nearCrowdBlend) {
+      this.input.setInteractContext('NIMBRUNG', false);
     } else if (this.missions.canEatPlate()) {
-      this.input.setInteractContext(isEatingNow ? tr.interactEating : tr.interactEatHold, true);
+      this.input.setInteractContext(isEatingNow ? 'MAKAN...' : 'MAKAN', true);
     } else {
       this.input.setInteractContext(null, false);
     }
@@ -2014,9 +2310,45 @@ export class KondanganGameScene {
       return;
     }
 
+    // 1a. If currently seated on a wedding chair, stand back up cleanly!
+    if (this.soloSeatedChair) {
+      this.standUpFromSoloChair(true);
+      return;
+    }
+
     // 1b. Ending 3 ("Ikhlasin Mantan — Viral"): Special Pelaminan prompt while holding Golden Zuppa!
     if (this.nearViralPelaminan) {
       this.triggerViralExEnding();
+      return;
+    }
+
+    // 1c. Hitman-Lite Costume Swap Stations (Clothes Rack = kru_katering, WO Locker = 2.5s hold staff_wo)
+    if (this.nearWoLockerSwap) {
+      this.showToast('🕶️ Tahan [E] / Interact (2.5d) untuk ganti ke Jas Staf WO!');
+      return;
+    }
+    if (this.nearKruRack) {
+      const next: DisguiseId =
+        this.disguise.getCurrent() === 'kru_katering' ? 'batik_tamu' : 'kru_katering';
+      this.swapSoloDisguise(next);
+      return;
+    }
+
+    // 1d. Bonus 4 Side Quest: Grab shiny Kotak Souvenir VIP near Reception Desk!
+    if (this.nearSouvenirBox) {
+      if (this.suspicion.getValue() >= 55) {
+        this.sound.playBuffPenalty();
+        this.showToast('👀 Resepsionis lagi curiga! Turunkan kecurigaan <55% dulu untuk ambil Souvenir!');
+        return;
+      }
+      if (this.missions.completeSideQuest('souvenir_vip')) {
+        if (this.souvenirBoxMesh) this.souvenirBoxMesh.visible = false;
+        this.sound.playTaskCompleteChime();
+        this.vfx.spawnConfettiBurst(this.souvenirBoxPos, 24);
+        this.vfx.spawnComicPopup('🎁 BONUS +1!', 'gold', this.playerPos);
+        this.showToast('🎁 Misi Bonus Selesai: Bawa Pulang Kotak Souvenir VIP!', 'good');
+        this.refreshMissionHud();
+      }
       return;
     }
 
@@ -2126,8 +2458,22 @@ export class KondanganGameScene {
       return;
     }
 
-    // 5. Distract Kang Parkir in Zone 1 Parkiran!
+    // 5. Bribe (Bonus 1: Sogok Kang Parkir w/ Es Sirup!) OR Distract Kang Parkir in Zone 1 Parkiran!
     if (this.nearKangParkir) {
+      if (this.missions.hasSirupShield() && !this.missions.isSideQuestDone('sogok_parkir')) {
+        if (this.missions.completeSideQuest('sogok_parkir')) {
+          this.sound.playTaskCompleteChime();
+          this.vfx.spawnConfettiBurst(this.playerPos, 26);
+          this.vfx.spawnComicPopup('🍧 JALAN PINTAS!', 'gold', this.playerPos);
+          this.ai.distractKangParkir();
+          this.showToast(
+            '🛵 Kang Parkir: "Mantap Mas! Nih pintu belakang tak bukain!" (Jalan Pintas Semak Terbuka!)',
+            'good',
+          );
+          this.refreshMissionHud();
+          return;
+        }
+      }
       if (this.ai.distractKangParkir()) {
         this.sound.playBuffPositive();
         this.vfx.spawnComicPopup('🛵 DISTRACT!', 'gold', this.playerPos);
@@ -2159,9 +2505,130 @@ export class KondanganGameScene {
       return;
     }
 
+    // 7. Universal Chair Sit (Aula Utama & VIP Lounge) or Nimbrung Obrolan (Crowd Blend)!
+    if (this.nearEmptySoloChair) {
+      this.sitOnSoloChair(this.nearEmptySoloChair);
+      return;
+    }
+    if (this.nearCrowdBlend) {
+      this.triggerSoloCrowdBlend();
+      return;
+    }
+
     const pelZone = this.mapConfig.zones.find((z) => z.kind === 'pelaminan');
     if (pelZone?.markerPosition && this.distanceTo(pelZone.markerPosition) <= 2.5) {
       this.handleEmote('pose');
+    }
+  }
+
+  private swapSoloDisguise(next: DisguiseId): void {
+    this.disguise.setDisguise(next);
+    applyDisguiseToRig(this.playerRig, next);
+    this.sound.playHideSlip(true);
+    this.vfx.spawnConfettiBurst(this.playerPos, 16);
+    if (next === 'kru_katering') {
+      this.vfx.spawnComicPopup('👨‍🍳 KRU KATERING!', 'gold', this.playerPos);
+      this.showToast('👨‍🍳 Ganti baju Kru Katering! Bebas masuk Dapur & bawa makanan lewat WO biasa!', 'good');
+    } else if (next === 'staff_wo') {
+      this.vfx.spawnComicPopup('🕶️ JAS STAF WO!', 'gold', this.playerPos);
+      this.showToast('🕶️ Ganti ke Jas Staf WO! Bebas VIP & Ibu Kepo segan — AWAS Kepala WO (ikon mata)!', 'good');
+    } else {
+      this.vfx.spawnComicPopup('👕 BATIK TAMU', 'good', this.playerPos);
+      this.showToast('👕 Kembali mengenakan Batik Tamu.');
+    }
+  }
+
+  private findNearestEmptySoloChair(x: number, z: number): WeddingChairSpot | null {
+    let best: WeddingChairSpot | null = null;
+    let bestDistSq = 1.65 * 1.65;
+    for (let i = 0; i < WEDDING_CHAIR_SPOTS.length; i++) {
+      const ch = WEDDING_CHAIR_SPOTS[i];
+      let occupied = false;
+      for (let a = 0; a < this.ambientNpcs.length; a++) {
+        const g = this.ambientNpcs[a];
+        if (!g.seated) continue;
+        const dx = g.rig.root.position.x - ch.seatX;
+        const dz = g.rig.root.position.z - ch.seatZ;
+        if (dx * dx + dz * dz < 0.36) {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) continue;
+      const dSeatSq = (ch.seatX - x) ** 2 + (ch.seatZ - z) ** 2;
+      const dAppSq = (ch.approachX - x) ** 2 + (ch.approachZ - z) ** 2;
+      const dSq = Math.min(dSeatSq, dAppSq);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = ch;
+      }
+    }
+    return best;
+  }
+
+  private sitOnSoloChair(chair: WeddingChairSpot): void {
+    this.soloSeatedChair = chair;
+    this.soloSitCaughtMidChase = this.lastPlayerInWoCone && this.suspicion.getValue() >= 60;
+    this.playerPos.set(chair.seatX, 0, chair.seatZ);
+    this.playerRotY = chair.faceRotY;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerAnimator.setSeated(true);
+    this.playerAnimator.setState('sit');
+    this.sound.playUiClick();
+
+    if (this.soloSitCaughtMidChase) {
+      this.showToast('⚠️ WO melihatmu duduk saat dikejar! Cepat berdiri & kabur!');
+    } else {
+      this.showToast('🪑 Duduk santai! Kecurigaan turun cepat (-12%/d). Bergerak untuk berdiri.', 'good');
+      // Act Normal: Sitting down during an MC announcement cools nearby NPCs immediately!
+      if (this.eventDirector.getActiveEvent() !== null) {
+        this.triggerNearbyNpcCoolDown();
+      }
+    }
+  }
+
+  private standUpFromSoloChair(playSfx: boolean): void {
+    if (!this.soloSeatedChair) return;
+    const ch = this.soloSeatedChair;
+    this.soloSeatedChair = null;
+    this.soloSitCaughtMidChase = false;
+    this.playerAnimator.setSeated(false);
+    this.playerPos.set(ch.approachX, 0, ch.approachZ);
+    if (playSfx) this.sound.playUiClick();
+  }
+
+  private isNearSoloChattingNpcs(x: number, z: number): boolean {
+    let nearCount = 0;
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      const p = this.ambientNpcs[i].rig.root.position;
+      if ((p.x - x) ** 2 + (p.z - z) ** 2 <= 2.35 * 2.35) {
+        nearCount++;
+        if (nearCount >= 1) return true;
+      }
+    }
+    return false;
+  }
+
+  private triggerSoloCrowdBlend(): void {
+    this.crowdBlendTimer = 4.5;
+    this.sound.playBuffPositive();
+    this.emotes.spawnBubble('Haha iya bener banget!', 'cream', this.playerRig.root, 2.8);
+    this.triggerNearbyNpcCoolDown();
+    this.showToast('🗣️ Nimbrung obrolan tamu! Kamu tampak seperti tamu asli (-10%/d).', 'good');
+  }
+
+  private triggerNearbyNpcCoolDown(): void {
+    if (this.npcCoolBarkCooldown > 0) return;
+    this.npcCoolBarkCooldown = 6.5;
+    this.suspicion.addInstant(-8);
+    this.vfx.spawnComicPopup('-8% SANTAI!', 'good', this.playerPos);
+    for (let i = 0; i < this.ambientNpcs.length; i++) {
+      const g = this.ambientNpcs[i];
+      if (g.rig.root.position.distanceToSquared(this.playerPos) <= 4.2 * 4.2) {
+        this.emotes.spawnBubble('Oh, tamu biasa ternyata...', 'cream', g.rig.root, 2.5);
+        break;
+      }
     }
   }
 
@@ -2383,6 +2850,10 @@ export class KondanganGameScene {
       this.sound.playTaskCompleteChime();
       this.vfx.spawnConfettiBurst(this.playerPos, 20);
       const advancedToAct3 = this.missions.collectSatePlate();
+      if (this.missions.recordCleanBuffetStation('sate', this.suspicion.getValue() >= 65)) {
+        this.vfx.spawnComicPopup('🥡 TUPPERWARE PRO!', 'gold', this.playerPos);
+        this.showToast('⭐ Misi Bonus Selesai: Tupperware Pro (2 Meja Prasmanan)!', 'good');
+      }
       this.equipHandheldProp('food_plate');
       this.emotes.spawnBubble(tr.bubbleSate, 'good', this.playerRig.root, 2.4);
       this.vfx.spawnComicPopup('🍢 +1', 'gold', this.playerPos);
@@ -2393,6 +2864,10 @@ export class KondanganGameScene {
       this.sound.playTaskCompleteChime();
       this.vfx.spawnConfettiBurst(this.playerPos, 20);
       const advancedToAct3 = this.missions.collectRendangPlate();
+      if (this.missions.recordCleanBuffetStation('rendang', this.suspicion.getValue() >= 65)) {
+        this.vfx.spawnComicPopup('🥡 TUPPERWARE PRO!', 'gold', this.playerPos);
+        this.showToast('⭐ Misi Bonus Selesai: Tupperware Pro (2 Meja Prasmanan)!', 'good');
+      }
       this.equipHandheldProp('food_plate');
       this.emotes.spawnBubble(tr.bubbleRendang, 'good', this.playerRig.root, 2.4);
       this.vfx.spawnComicPopup('🍛 +1', 'gold', this.playerPos);
@@ -2409,6 +2884,7 @@ export class KondanganGameScene {
       this.equipHandheldProp('sirup_glass');
       this.emotes.spawnBubble(tr.bubbleSirup, 'good', this.playerRig.root, 2.3);
       this.vfx.spawnComicPopup('🍧 -50% WO', 'good', this.playerPos);
+      this.triggerNearbyNpcCoolDown();
       this.showToast(tr.toastSirup, 'good');
     } else if (p.config.itemType === 'kresek_loot') {
       this.sound.playTaskCompleteChime();
@@ -2488,6 +2964,8 @@ export class KondanganGameScene {
       peakSuspicion: this.suspicion.getPeakValue(),
       hasNameTag: this.missions.hasDisguiseTag(),
       currentAct: this.missions.getCurrentAct(),
+      sideQuestsCompleted: this.missions.getCompletedSideQuestsCount(),
+      sideQuestsTotal: 4,
     });
   }
 
@@ -2717,6 +3195,23 @@ export class KondanganGameScene {
 
     if (emoteId === 'pose') {
       this.sound.playCameraShutter();
+      // Bonus 2 Side Quest: "Selfie Nekat di Pelaminan" (Batik Tamu or Staff WO, not caught!)
+      const d = this.disguise.getCurrent();
+      if (
+        !this.lastPlayerInWoCone &&
+        (d === 'batik_tamu' || d === 'staff_wo') &&
+        this.playerPos.distanceTo(this.pelaminanPromptPos) <= 4.2 &&
+        this.missions.completeSideQuest('selfie_pelaminan')
+      ) {
+        this.sound.playTaskCompleteChime();
+        this.vfx.spawnConfettiBurst(this.playerPos, 24);
+        this.vfx.spawnComicPopup('📸 SELFIE BONUS!', 'gold', this.playerPos);
+        this.showToast('⭐ Misi Bonus Selesai: Selfie Nekat di Pelaminan!', 'good');
+        this.refreshMissionHud();
+      }
+    } else if (emoteId === 'nod') {
+      this.triggerNearbyNpcCoolDown();
+      if (outcome.suspicionDelta < 0) this.sound.playBuffPositive();
     } else if (emoteId === 'phone') {
       this.sound.playPhoneRingMumble();
     } else if (outcome.suspicionDelta < 0) {
@@ -2765,6 +3260,8 @@ export class KondanganGameScene {
       finalSuspicion: this.suspicion.getValue(),
       peakSuspicion: this.suspicion.getPeakValue(),
       hasNameTag: this.missions.hasDisguiseTag(),
+      sideQuestsCompleted: this.missions.getCompletedSideQuestsCount(),
+      sideQuestsTotal: 4,
     });
 
     const isSecret = phase === 'secret_win';
@@ -2778,11 +3275,24 @@ export class KondanganGameScene {
   }
 
   private equipHandheldProp(itemType: ItemType): void {
+    if (itemType === 'none') {
+      if (this.equippedMesh) {
+        this.equippedMesh.visible = false;
+        this.playerRig.heldItemSocket.remove(this.equippedMesh);
+        this.equippedMesh = null;
+      }
+      this.playerRig.clearHeldItem();
+      this.equippedItemType = 'none';
+      return;
+    }
+
     if (this.equippedItemType === itemType && this.equippedMesh) return;
     if (this.equippedMesh) {
+      this.equippedMesh.visible = false;
       this.playerRig.heldItemSocket.remove(this.equippedMesh);
       this.equippedMesh = null;
     }
+    this.playerRig.clearHeldItem();
 
     let prop: THREE.Group | null = null;
     if (itemType === 'food_plate') {
@@ -2807,6 +3317,8 @@ export class KondanganGameScene {
       this.playerRig.heldItemSocket.add(prop);
       this.equippedMesh = prop;
       this.equippedItemType = itemType;
+    } else {
+      this.equippedItemType = 'none';
     }
   }
 
@@ -2858,6 +3370,11 @@ export class KondanganGameScene {
           <span class="pocket-tag">✉️ Amplop</span>
         </div>
         <ul class="mission-list"></ul>
+        <div class="mission-side-divider">
+          <span>⭐ Misi Bonus</span>
+          <span class="mission-side-count">0/4</span>
+        </div>
+        <ul class="mission-side-list"></ul>
       </div>
     `;
     const pillBtn = missionWidget.querySelector('.mission-priority-pill') as HTMLButtonElement;
@@ -2875,6 +3392,8 @@ export class KondanganGameScene {
     this.priorityLabelEl = missionWidget.querySelector('.priority-label') as HTMLSpanElement;
     this.missionHeaderEl = missionWidget.querySelector('.m-header-txt') as HTMLSpanElement;
     this.missionListEl = missionWidget.querySelector('.mission-list') as HTMLUListElement;
+    this.missionSideListEl = missionWidget.querySelector('.mission-side-list') as HTMLUListElement;
+    this.missionSideCountEl = missionWidget.querySelector('.mission-side-count') as HTMLSpanElement;
     hud.appendChild(missionWidget);
 
     // TOP-CENTER: Chunky Suspicion Meter + Reactive Expressive Budi Face Badge + Zone Pill + Buffs
@@ -2927,8 +3446,9 @@ export class KondanganGameScene {
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
     muteBtn.className = 'tactile-btn icon-round-btn';
-    muteBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    muteBtn.addEventListener('click', (e) => {
+    muteBtn.title = 'Audio';
+    muteBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.sound.toggleMute();
       this.refreshHudStaticLabels();
@@ -2939,8 +3459,9 @@ export class KondanganGameScene {
     langBtn.type = 'button';
     langBtn.className = 'tactile-btn icon-round-btn';
     langBtn.style.fontSize = '13px';
-    langBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    langBtn.addEventListener('click', (e) => {
+    langBtn.title = 'Language';
+    langBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.sound.playUiClick();
       i18nStore.toggleLang();
@@ -2950,8 +3471,9 @@ export class KondanganGameScene {
     const qualBtn = document.createElement('button');
     qualBtn.type = 'button';
     qualBtn.className = 'tactile-btn icon-round-btn';
-    qualBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    qualBtn.addEventListener('click', (e) => {
+    qualBtn.title = 'Graphics Quality';
+    qualBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.sound.playUiClick();
       const next: GraphicsQuality =
@@ -2961,19 +3483,31 @@ export class KondanganGameScene {
     });
     this.hudQualBtn = qualBtn;
 
+    const fullscreenBtn = document.createElement('button');
+    fullscreenBtn.type = 'button';
+    fullscreenBtn.className = 'tactile-btn icon-round-btn';
+    fullscreenBtn.title = 'Fullscreen';
+    fullscreenBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.sound.playUiClick();
+      this.toggleFullscreen();
+    });
+    this.hudFullscreenBtn = fullscreenBtn;
+
     const menuBtn = document.createElement('button');
     menuBtn.type = 'button';
     menuBtn.className = 'tactile-btn icon-round-btn coral';
     menuBtn.title = 'Main Menu';
-    menuBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    menuBtn.addEventListener('click', (e) => {
+    menuBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.sound.playUiClick();
       this.returnToMainMenu();
     });
     this.hudMenuBtn = menuBtn;
 
-    rightControls.append(muteBtn, langBtn, qualBtn, menuBtn);
+    rightControls.append(muteBtn, langBtn, qualBtn, fullscreenBtn, menuBtn);
     hud.appendChild(rightControls);
 
     // Phase 7: Multiplayer Mabar HUD Container (Role, Round Timer, Whistle Charges / 4 Heist Tasks, Mimic Toggle)
@@ -2991,7 +3525,7 @@ export class KondanganGameScene {
     mpMimicBtn.type = 'button';
     mpMimicBtn.className = 'tactile-btn mp-mimic-toggle-btn';
     mpMimicBtn.style.display = 'none';
-    mpMimicBtn.innerHTML = `🚶 Jalan Santai [C]`;
+    mpMimicBtn.innerHTML = `${GameIcons.disguise}<span>Jalan Santai [C]</span>`;
     mpMimicBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -3003,7 +3537,7 @@ export class KondanganGameScene {
     mpPocketBtn.type = 'button';
     mpPocketBtn.className = 'tactile-btn mp-pocket-toggle-btn';
     mpPocketBtn.style.display = 'none';
-    mpPocketBtn.innerHTML = `🎒 Sembunyikan [F]`;
+    mpPocketBtn.innerHTML = `${GameIcons.pocket}<span>Sembunyikan [F]</span>`;
     mpPocketBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -3015,7 +3549,7 @@ export class KondanganGameScene {
     mpDetectiveBtn.type = 'button';
     mpDetectiveBtn.className = 'tactile-btn gold mp-detective-btn';
     mpDetectiveBtn.style.display = 'none';
-    mpDetectiveBtn.innerHTML = `🔍 Tanya Saksi [Q]`;
+    mpDetectiveBtn.innerHTML = `${GameIcons.detective}<span>Tanya Saksi [Q]</span>`;
     mpDetectiveBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -3028,7 +3562,7 @@ export class KondanganGameScene {
     mpQuickChatShell.className = 'mp-quickchat-shell';
     mpQuickChatShell.style.display = 'none';
     mpQuickChatShell.innerHTML = `
-      <button type="button" class="tactile-btn mp-quickchat-trigger" title="Quick Chat (Keys 5-8)">💬</button>
+      <button type="button" class="tactile-btn mp-quickchat-trigger" title="Quick Chat (Keys 5-8)">${GameIcons.quickChat}</button>
       <div class="mp-quickchat-popover">
         ${MP_QUICK_CHAT_LINES.map(
           (line, idx) =>
@@ -3129,10 +3663,18 @@ export class KondanganGameScene {
     const actLabel = lang === 'id' ? `BABAK ${this.missions.getCurrentAct()}/4` : `ACT ${this.missions.getCurrentAct()}/4`;
     if (this.missionHeaderEl) this.missionHeaderEl.textContent = actLabel;
     if (this.suspicionTitleEl) this.suspicionTitleEl.textContent = tr.suspicionTitle;
-    if (this.hudMuteBtn) this.hudMuteBtn.textContent = this.sound.isMuted() ? '🔇' : '🔊';
+    if (this.hudMuteBtn) {
+      this.hudMuteBtn.innerHTML = this.sound.isMuted() ? GameIcons.soundOff : GameIcons.soundOn;
+    }
     if (this.hudLangBtn) this.hudLangBtn.textContent = lang === 'id' ? 'ID' : 'EN';
-    if (this.hudQualBtn) this.hudQualBtn.textContent = q === 'high' ? '✨' : '🥔';
-    if (this.hudMenuBtn) this.hudMenuBtn.textContent = '🏠';
+    if (this.hudQualBtn) {
+      this.hudQualBtn.innerHTML = q === 'high' ? GameIcons.qualityHigh : GameIcons.qualityLow;
+    }
+    if (this.hudFullscreenBtn) {
+      const isFs = Boolean(document.fullscreenElement);
+      this.hudFullscreenBtn.innerHTML = isFs ? GameIcons.exitFullscreen : GameIcons.fullscreen;
+    }
+    if (this.hudMenuBtn) this.hudMenuBtn.innerHTML = GameIcons.home;
     const hideBadge = this.hidePeekOverlayEl?.querySelector('.hide-peek-badge');
     if (hideBadge) {
       hideBadge.textContent =
@@ -3185,6 +3727,19 @@ export class KondanganGameScene {
         return `<li class="mission-item ${cls}"><span>${o.icon} ${o.label}</span><span>${mark}</span></li>`;
       })
       .join('');
+
+    if (this.missionSideCountEl) {
+      this.missionSideCountEl.textContent = `${snap.sideQuestsCompletedCount}/${snap.sideQuests.length}`;
+    }
+    if (this.missionSideListEl) {
+      this.missionSideListEl.innerHTML = snap.sideQuests
+        .map((sq) => {
+          const cls = sq.completed ? 'done' : '';
+          const mark = sq.completed ? '★' : '☆';
+          return `<li class="mission-side-item ${cls}" title="${sq.desc}"><span>${sq.title}</span><span>${mark}</span></li>`;
+        })
+        .join('');
+    }
   }
 
   private refreshBuffChips(isEatingNow: boolean): void {
@@ -3487,8 +4042,25 @@ export class KondanganGameScene {
       return;
     }
 
-    // 5. Sit in any empty wedding chair to blend in 100% with seated NPCs!
-    this.mpController.tryToggleSitChair(this.playerPos);
+    // 4b. Mabar Identity Swap Booth (Bilik Ruang Ganti, 30s cd) & Disguise Rack
+    if (this.playerPos.distanceTo(this.mabarSwapBoothPos) <= 2.35) {
+      this.mpController.useIdentitySwapBooth(this.cameraController.getMode() === 'fps');
+      return;
+    }
+    if (this.playerPos.distanceTo(this.kruRackPos) <= 2.25) {
+      const next: DisguiseId =
+        this.mpController.getLocalDisguise() === 'kru_katering' ? 'batik_tamu' : 'kru_katering';
+      this.mpController.swapLocalDisguise(next);
+      return;
+    }
+
+    // 5. Sit in any empty wedding chair (Aula Utama & VIP Lounge) or Nimbrung with chatting NPCs!
+    if (this.mpController.tryToggleSitChair(this.playerPos)) {
+      return;
+    }
+    if (this.mpController.isNearChattingNpcs(this.playerPos.x, this.playerPos.z)) {
+      this.mpController.triggerLocalCrowdBlend();
+    }
   }
 
   private handleMultiplayerEmote(emoteId: TacticalEmoteId): void {
@@ -3711,7 +4283,8 @@ export class KondanganGameScene {
       dt,
       elapsed: this.elapsed,
       visible: isFps && !isCaught,
-      heldItem: this.mpController.getLocalHeldItem(),
+      heldItem: isPocketed ? 'none' : this.mpController.getLocalHeldItem(),
+      isItemHidden: isPocketed,
       animState,
       isEating: false,
       moveSpeedNorm: Math.hypot(this.playerVelX, this.playerVelZ) / 4.2,
@@ -3902,35 +4475,38 @@ export class KondanganGameScene {
       !this.mpController.isLocalSeated()
         ? this.mpController.findNearestEmptyChair(this.playerPos.x, this.playerPos.z)
         : null;
+    const nearSwapBooth = this.playerPos.distanceTo(this.mabarSwapBoothPos) <= 2.35;
+    const nearMpKruRack = this.playerPos.distanceTo(this.kruRackPos) <= 2.25;
+    const nearMpCrowd = this.mpController.isNearChattingNpcs(this.playerPos.x, this.playerPos.z);
 
-    // Set Primary Interact Button label
+    // Set Primary Interact Button bold dynamic context label
     if (this.mpController.isLocalSeated()) {
-      this.input.setInteractContext('🪑 Berdiri [E]', false);
+      this.input.setInteractContext('BERDIRI', false);
     } else if (nearEscape) {
-      this.input.setInteractContext('🚪 Kabur Janur!', false);
+      this.input.setInteractContext('KABUR', false);
     } else if (canRescue) {
-      this.input.setInteractContext('🔓 Tahan Bobol!', true);
+      this.input.setInteractContext('BOBOL', true);
+    } else if (nearSwapBooth) {
+      const cd = this.mpController.getSwapBoothCooldown();
+      this.input.setInteractContext(cd > 0.05 ? `GANTI ${Math.ceil(cd)}d` : 'GANTI BAJU', false);
+    } else if (nearMpKruRack) {
+      this.input.setInteractContext('GANTI BAJU', false);
     } else if (bestPickup) {
-      const t = bestPickup.config.itemType;
-      const lbl =
-        t === 'zuppa_soup'
-          ? '🍲 Tahan Zuppa!'
-          : t === 'kresek_loot'
-            ? '🥡 Tahan Bungkus!'
-            : '🍽️ Tahan Cicipi!';
-      this.input.setInteractContext(lbl, true);
+      this.input.setInteractContext('AMBIL', true);
     } else if (bestInter?.kind === 'fuse_box') {
       this.input.setInteractContext(
-        this.mpController.canSabotageFuse() ? '⚡ Mati Lampu!' : '⚡ Cooldown...',
+        this.mpController.canSabotageFuse() ? 'SABOTASE' : 'COOLDOWN',
         false,
       );
     } else if (this.nearOrganStage) {
       this.input.setInteractContext(
-        this.mpController.canSabotageOrgan() ? '🪩 Disco Fever!' : '🔊 Cooldown...',
+        this.mpController.canSabotageOrgan() ? 'SABOTASE' : 'COOLDOWN',
         false,
       );
     } else if (nearChair) {
-      this.input.setInteractContext('🪑 Duduk [E]', false);
+      this.input.setInteractContext('DUDUK', false);
+    } else if (nearMpCrowd) {
+      this.input.setInteractContext('NIMBRUNG', false);
     } else {
       this.input.setInteractContext(null, false);
     }
@@ -4008,8 +4584,8 @@ export class KondanganGameScene {
         this.mpMimicBtnEl.classList.toggle('active', snap.isMimicMode);
         this.mpMimicBtnEl.classList.toggle('mint', snap.isMimicMode);
         this.mpMimicBtnEl.innerHTML = snap.isMimicMode
-          ? '🚶 Jalan Santai: ON [C]'
-          : '🚶 Jalan Santai [C]';
+          ? `${GameIcons.disguise}<span>Jalan Santai: ON [C]</span>`
+          : `${GameIcons.disguise}<span>Jalan Santai [C]</span>`;
       }
     }
 
@@ -4020,8 +4596,8 @@ export class KondanganGameScene {
       if (showPocket) {
         this.mpPocketBtnEl.classList.toggle('mint', snap.isLootPocketed);
         this.mpPocketBtnEl.innerHTML = snap.isLootPocketed
-          ? '📦 Keluarkan Barang [F]'
-          : '🎒 Sembunyikan [F]';
+          ? `${GameIcons.pocket}<span>Keluarkan [F]</span>`
+          : `${GameIcons.pocket}<span>Sembunyikan [F]</span>`;
       }
     }
 
@@ -4033,8 +4609,8 @@ export class KondanganGameScene {
         this.mpDetectiveBtnEl.disabled = onCd;
         this.mpDetectiveBtnEl.classList.toggle('on-cd', onCd);
         this.mpDetectiveBtnEl.innerHTML = onCd
-          ? `🔍 Tanya Saksi (${Math.ceil(snap.detectiveCooldown)}d)`
-          : '🔍 Tanya Saksi [Q]';
+          ? `${GameIcons.detective}<span>Tanya Saksi (${Math.ceil(snap.detectiveCooldown)}d)</span>`
+          : `${GameIcons.detective}<span>Tanya Saksi [Q]</span>`;
       }
     }
 
@@ -4062,6 +4638,35 @@ export class KondanganGameScene {
       }
     }
   }
+
+  private toggleFullscreen(): void {
+    try {
+      const doc = document as Document & {
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (document.fullscreenElement) {
+        if (typeof document.exitFullscreen === 'function') {
+          void document.exitFullscreen().catch(() => {});
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          doc.webkitExitFullscreen();
+        }
+      } else if (typeof el.requestFullscreen === 'function') {
+        void el.requestFullscreen().catch(() => {});
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Safe fallback on browsers without fullscreen API (e.g. iOS Safari)
+    }
+  }
+
+  private readonly handleFullscreenChange = (): void => {
+    this.refreshHudStaticLabels();
+    this.handleResize();
+  };
 
   private readonly handleBeforeUnload = (): void => {
     void this.mpSync.disconnect();

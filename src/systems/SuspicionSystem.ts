@@ -1,11 +1,19 @@
+import type { DisguiseId } from './DisguiseSystem';
+
 export interface SuspicionFrameContext {
   dt: number;
   isSprintingNearNpc: boolean;
   inWoVisionCone: boolean;
   inVipZone: boolean;
+  inKitchenZone?: boolean;
   hasNameTag: boolean;
+  disguiseId?: DisguiseId;
+  enforcerSpottedBluff?: boolean;
   carryingZuppa: boolean;
   isActivelyEating: boolean;
+  isSeated?: boolean;
+  sitCaughtMidChase?: boolean;
+  isCrowdBlending?: boolean;
   hasSirupShield: boolean;
   isWalkingNormally: boolean;
   hasCoolDownBuff: boolean;
@@ -98,16 +106,36 @@ export class SuspicionSystem {
     }
 
     // 2. Standing inside a Staff WO's visible Vision Cone
+    const disguise = ctx.disguiseId ?? 'batik_tamu';
+    const isSeatedSafe = Boolean(ctx.isSeated && !ctx.sitCaughtMidChase);
+    const hasLegalVip = ctx.hasNameTag || disguise === 'staff_wo';
+    const hasLegalKitchen = disguise === 'kru_katering' || disguise === 'staff_wo';
+
     if (ctx.inWoVisionCone) {
-      if (ctx.isActivelyEating) {
-        // Active Piring Prasmanan eating: WO treats Budi as a legit guest!
+      if (ctx.enforcerSpottedBluff) {
+        // Kepala WO Enforcer spots fake staff_wo uniform fast!
+        gainRate += 38;
+      } else if (ctx.isActivelyEating || isSeatedSafe) {
+        // Active Piring Prasmanan eating or sitting calmly on an empty chair: WO treats Budi as a legit guest!
         gainRate += 0;
+      } else if (disguise === 'kru_katering' && ctx.inVipZone) {
+        // "Loh koki kok masuk VIP?!" — apron in VIP Lounge triggers faster suspicion!
+        gainRate += 55;
+      } else if (disguise === 'kru_katering' && !ctx.inVipZone) {
+        // 100% legal in Dapur Katering & carrying food plates/Tupperware right past regular WOs!
+        gainRate += ctx.carryingZuppa ? 12 : 0;
+      } else if (disguise === 'staff_wo') {
+        // Legal in VIP Lounge & Kitchen against regular WOs (only Kepala WO enforcer spots bluff!)
+        gainRate += ctx.carryingZuppa ? 8 : 0;
       } else {
         let coneRate = 18; // Normal detection rate (+18%/sec)
 
-        if (ctx.inVipZone && !ctx.hasNameTag) {
-          // Trespassing in VIP zone without Name Tag Panitia (+45%/sec)
+        if (ctx.inVipZone && !hasLegalVip) {
+          // Trespassing in VIP zone without Name Tag or WO Suit (+45%/sec)
           coneRate = Math.max(coneRate, 45);
+        } else if (ctx.inKitchenZone && !hasLegalKitchen) {
+          // Trespassing in Dapur Katering in Batik Tamu (+32%/sec)
+          coneRate = Math.max(coneRate, 32);
         }
 
         if (ctx.carryingZuppa) {
@@ -118,6 +146,10 @@ export class SuspicionSystem {
         // Gelas Es Sirup Walking Shield slows WO detection rate by 50% while walking normally
         if (ctx.hasSirupShield && ctx.isWalkingNormally) {
           coneRate *= 0.5;
+        }
+        // Crowd Blend ("Nimbrung") cuts WO cone suspicion by 60%
+        if (ctx.isCrowdBlending) {
+          coneRate *= 0.4;
         }
 
         gainRate += coneRate;
@@ -134,9 +166,13 @@ export class SuspicionSystem {
       gainRate *= 0.5;
     }
 
-    // 4. Hiding Spot (-18%/sec), Active Eating (-8%/sec), or calm natural cooldown (-3.2%/sec)
+    // 4. Hiding (-18%/s), Sitting (-12%/s), Crowd Blend (-10%/s), Eating (-8%/s), or natural calm (-3.2%/s)
     if (ctx.isHiddenSafely) {
       dropRate += 18;
+    } else if (isSeatedSafe) {
+      dropRate += 12;
+    } else if (ctx.isCrowdBlending) {
+      dropRate += 10;
     } else if (ctx.isActivelyEating) {
       dropRate += 8;
     } else if (gainRate === 0) {

@@ -1,5 +1,6 @@
 import type { TacticalEmoteId } from '../systems/EmoteSystem';
 import type { CameraMode } from './CameraController';
+import { GameIcons, type GameIconName } from '../ui/GameIcons';
 
 export interface MovementInputState {
   moveX: number;
@@ -25,16 +26,16 @@ export interface InputCallbacks {
 const EMOTE_WHEEL_ITEMS: Array<{
   key: string;
   id: TacticalEmoteId;
-  icon: string;
+  icon: GameIconName;
   label: string;
   maxCd: number;
   ox: number;
   oy: number;
 }> = [
-  { key: '1', id: 'nod', icon: '😌', label: 'Angguk', maxCd: 6, ox: -168, oy: -18 },
-  { key: '2', id: 'phone', icon: '📱', label: 'Telepon', maxCd: 15, ox: -150, oy: -84 },
-  { key: '3', id: 'pose', icon: '📸', label: 'Pose', maxCd: 10, ox: -102, oy: -134 },
-  { key: '4', id: 'fan', icon: '🥵', label: 'Kipas', maxCd: 10, ox: -42, oy: -166 },
+  { key: '1', id: 'nod', icon: 'emoteNod', label: 'Angguk', maxCd: 6, ox: -178, oy: -12 },
+  { key: '2', id: 'phone', icon: 'emotePhone', label: 'Telepon', maxCd: 15, ox: -156, oy: -82 },
+  { key: '3', id: 'pose', icon: 'emotePose', label: 'Pose', maxCd: 10, ox: -106, oy: -138 },
+  { key: '4', id: 'fan', icon: 'emoteFan', label: 'Kipas', maxCd: 10, ox: -40, oy: -174 },
 ];
 
 /**
@@ -58,10 +59,12 @@ export class InputManager {
   private joyPointerId: number | null = null;
   private joyOriginX = 0;
   private joyOriginY = 0;
+  private joyRestCx = 0;
+  private joyRestCy = 0;
   private joyX = 0;
   private joyZ = 0;
   private joySprinting = false;
-  private readonly joyMaxRadius = 46;
+  private joyMaxRadius = 46;
 
   // Dedicated mobile Sprint thumb button (supports both hold & quick-tap toggle!)
   private sprintTouchHeld = false;
@@ -102,9 +105,13 @@ export class InputManager {
   private joyBaseEl: HTMLDivElement | null = null;
   private joyKnobEl: HTMLDivElement | null = null;
   private interactBtnEl: HTMLButtonElement | null = null;
+  private interactIconEl: HTMLSpanElement | null = null;
   private interactLabelEl: HTMLSpanElement | null = null;
+  private lastInteractIcon: GameIconName = 'interact';
   private sprintBtnEl: HTMLButtonElement | null = null;
+  private camBtnIconEl: HTMLSpanElement | null = null;
   private camBtnLabelEl: HTMLSpanElement | null = null;
+  private portraitPromptEl: HTMLDivElement | null = null;
   private readonly emoteButtons = new Map<
     TacticalEmoteId,
     { btn: HTMLButtonElement; cdEl: HTMLSpanElement; sweepEl: HTMLSpanElement; maxCd: number }
@@ -114,17 +121,23 @@ export class InputManager {
     this.canvasEl = canvasEl;
     this.callbacks = callbacks;
     this.mountTouchControls();
+    this.mountPortraitPrompt();
+    this.recalcJoystickBounds();
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handlePointerLockMouseMove);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('resize', this.handleViewportChange);
+    window.addEventListener('orientationchange', this.handleViewportChange);
   }
 
   public setVisible(visible: boolean): void {
     if (this.rootEl) {
       this.rootEl.style.display = visible ? 'block' : 'none';
     }
-    if (!visible) {
+    if (visible) {
+      this.recalcJoystickBounds();
+    } else {
       this.setEnabled(false);
     }
   }
@@ -154,6 +167,9 @@ export class InputManager {
   public setCameraModeLabel(mode: CameraMode): void {
     if (this.camBtnLabelEl) {
       this.camBtnLabelEl.textContent = mode === 'fps' ? 'FPS' : 'TPS';
+    }
+    if (this.camBtnIconEl) {
+      this.camBtnIconEl.innerHTML = mode === 'fps' ? GameIcons.cameraFps : GameIcons.cameraTps;
     }
   }
 
@@ -222,13 +238,32 @@ export class InputManager {
     this.lastInteractLabel = label;
     this.lastEatingHold = isEatingHoldHint;
 
+    let iconKey: GameIconName = 'interact';
     if (label) {
+      const upper = label.toUpperCase();
+      if (upper.includes('DUDUK') || upper.includes('BERDIRI') || upper.includes('SIT')) {
+        iconKey = 'sit';
+      } else if (upper.includes('NIMBRUNG')) {
+        iconKey = 'quickChat';
+      } else if (upper.includes('NGUMPET') || upper.includes('SEMBUNYI') || upper.includes('KELUAR') || upper.includes('HIDE')) {
+        iconKey = 'hide';
+      } else if (upper.includes('SABOTASE') || upper.includes('LISTRIK') || upper.includes('LAMPU') || upper.includes('DISCO') || upper.includes('KOPLO')) {
+        iconKey = 'sprint';
+      } else if (upper.includes('GANTI') || upper.includes('BAJU') || upper.includes('TAG')) {
+        iconKey = 'disguise';
+      }
+
       this.interactBtnEl.classList.add('ready');
       this.interactBtnEl.classList.toggle('eating-hold', isEatingHoldHint);
       this.interactLabelEl.textContent = label;
     } else {
       this.interactBtnEl.classList.remove('ready', 'eating-hold');
-      this.interactLabelEl.textContent = 'Interact';
+      this.interactLabelEl.textContent = 'INTERACT';
+    }
+
+    if (this.interactIconEl && this.lastInteractIcon !== iconKey) {
+      this.lastInteractIcon = iconKey;
+      this.interactIconEl.innerHTML = GameIcons[iconKey];
     }
   }
 
@@ -281,14 +316,62 @@ export class InputManager {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handlePointerLockMouseMove);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('resize', this.handleViewportChange);
+    window.removeEventListener('orientationchange', this.handleViewportChange);
     if (document.pointerLockElement === this.canvasEl) {
       document.exitPointerLock();
     }
     if (this.rootEl && this.rootEl.parentElement) {
       this.rootEl.parentElement.removeChild(this.rootEl);
     }
+    if (this.portraitPromptEl && this.portraitPromptEl.parentElement) {
+      this.portraitPromptEl.parentElement.removeChild(this.portraitPromptEl);
+    }
     this.rootEl = null;
+    this.portraitPromptEl = null;
     this.emoteButtons.clear();
+  }
+
+  private mountPortraitPrompt(): void {
+    const prompt = document.createElement('div');
+    prompt.className = 'portrait-rotate-prompt';
+    prompt.innerHTML = `
+      <div class="portrait-rotate-pill">
+        <span class="portrait-rotate-icon">${GameIcons.rotatePhone}</span>
+        <span class="portrait-rotate-text">Putar HP ke Landscape</span>
+        <button type="button" class="portrait-dismiss-btn" aria-label="Tutup">✕</button>
+      </div>
+    `;
+    const dismissBtn = prompt.querySelector('.portrait-dismiss-btn') as HTMLButtonElement | null;
+    dismissBtn?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      prompt.classList.add('dismissed');
+    });
+    document.body.appendChild(prompt);
+    this.portraitPromptEl = prompt;
+  }
+
+  private readonly handleViewportChange = (): void => {
+    this.recalcJoystickBounds();
+    if (this.portraitPromptEl && window.innerWidth > window.innerHeight) {
+      this.portraitPromptEl.classList.remove('dismissed');
+    }
+  };
+
+  private recalcJoystickBounds(): void {
+    if (!this.joyBaseEl) return;
+    const prevTransform = this.joyBaseEl.style.transform;
+    this.joyBaseEl.style.transform = 'translate(0px, 0px)';
+    const rect = this.joyBaseEl.getBoundingClientRect();
+    if (rect.width > 10) {
+      this.joyRestCx = rect.left + rect.width * 0.5;
+      this.joyRestCy = rect.top + rect.height * 0.5;
+      this.joyMaxRadius = Math.max(34, rect.width * 0.39);
+    }
+    if (this.joyPointerId !== null) {
+      this.joyBaseEl.style.transform = prevTransform;
+    }
   }
 
   private mountTouchControls(): void {
@@ -331,7 +414,7 @@ export class InputManager {
     const actionCluster = document.createElement('div');
     actionCluster.className = 'action-cluster';
 
-    // 4 Crisp Emoji Emote Buttons with radial cooldown sweep
+    // 4 Crisp Custom SVG Emote Buttons with radial cooldown sweep
     for (const item of EMOTE_WHEEL_ITEMS) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -341,15 +424,15 @@ export class InputManager {
       btn.style.setProperty('--oy', `${item.oy}px`);
       btn.style.transform = `translate(${item.ox}px, ${item.oy}px)`;
       btn.innerHTML = `
-        <span class="emote-icon">${item.icon}</span>
+        <span class="emote-icon">${GameIcons[item.icon]}</span>
         <span class="emote-key">${item.key}</span>
         <span class="emote-cd-sweep"></span>
         <span class="emote-cd"></span>
       `;
 
       btn.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
         e.preventDefault();
+        e.stopPropagation();
         if (!this.enabled) return;
         this.callbacks.onEmote(item.id);
       });
@@ -365,16 +448,21 @@ export class InputManager {
     sprintBtn.type = 'button';
     sprintBtn.className = 'thumb-action-btn sprint-thumb-btn';
     sprintBtn.title = 'Sprint (Shift)';
-    sprintBtn.innerHTML = `<span class="thumb-btn-icon">⚡</span><span class="thumb-btn-label">LARI</span>`;
+    sprintBtn.innerHTML = `<span class="thumb-btn-icon">${GameIcons.sprint}</span><span class="thumb-btn-label">LARI</span>`;
     sprintBtn.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
       e.preventDefault();
+      e.stopPropagation();
       if (!this.enabled) return;
       this.sprintTouchHeld = true;
       this.sprintDownTime = performance.now();
-      sprintBtn.setPointerCapture(e.pointerId);
+      try {
+        sprintBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
     });
     sprintBtn.addEventListener('pointerup', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       const heldMs = performance.now() - this.sprintDownTime;
       this.sprintTouchHeld = false;
@@ -395,37 +483,48 @@ export class InputManager {
     camBtn.type = 'button';
     camBtn.className = 'thumb-action-btn cam-thumb-btn';
     camBtn.title = 'Switch Camera FPS / TPS (Key V)';
-    camBtn.innerHTML = `<span class="thumb-btn-icon">🎥</span><span class="thumb-btn-label">FPS</span>`;
+    camBtn.innerHTML = `<span class="thumb-btn-icon">${GameIcons.cameraFps}</span><span class="thumb-btn-label">FPS</span>`;
     camBtn.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
       e.preventDefault();
+      e.stopPropagation();
       if (!this.enabled) return;
       this.callbacks.onToggleCamera();
     });
+    this.camBtnIconEl = camBtn.querySelector('.thumb-btn-icon') as HTMLSpanElement;
     this.camBtnLabelEl = camBtn.querySelector('.thumb-btn-label') as HTMLSpanElement;
     actionCluster.appendChild(camBtn);
 
-    // Big Primary INTERACT / MAKAN Button
+    // Big Primary INTERACT Button with custom SVG icon + bold dynamic context label
     const interactBtn = document.createElement('button');
     interactBtn.type = 'button';
     interactBtn.className = 'interact-btn';
-    interactBtn.innerHTML = `<span class="interact-badge">E</span><span class="interact-text">Interact</span>`;
+    interactBtn.innerHTML = `
+      <span class="interact-icon">${GameIcons.interact}</span>
+      <span class="interact-text">INTERACT</span>
+      <span class="interact-badge">E</span>
+    `;
 
     interactBtn.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
       e.preventDefault();
+      e.stopPropagation();
       if (!this.enabled) return;
       this.interactTouchHeld = true;
-      interactBtn.setPointerCapture(e.pointerId);
+      try {
+        interactBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
       this.callbacks.onInteract();
     });
-    interactBtn.addEventListener('pointerup', () => {
+    interactBtn.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
       this.interactTouchHeld = false;
     });
     interactBtn.addEventListener('pointercancel', () => {
       this.interactTouchHeld = false;
     });
 
+    const iconSpan = interactBtn.querySelector('.interact-icon') as HTMLSpanElement;
     const labelSpan = interactBtn.querySelector('.interact-text') as HTMLSpanElement;
     actionCluster.appendChild(interactBtn);
 
@@ -437,6 +536,7 @@ export class InputManager {
     this.joyBaseEl = joyBase;
     this.joyKnobEl = joyKnob;
     this.interactBtnEl = interactBtn;
+    this.interactIconEl = iconSpan;
     this.interactLabelEl = labelSpan;
   }
 
@@ -452,17 +552,22 @@ export class InputManager {
 
   private readonly handleJoyDown = (e: PointerEvent): void => {
     if (!this.enabled || this.joyPointerId !== null) return;
+    e.preventDefault();
     e.stopPropagation();
     this.joyPointerId = e.pointerId;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
 
     if (this.joyBaseEl) {
-      this.joyBaseEl.style.transform = 'translate(0px, 0px)';
-      const rect = this.joyBaseEl.getBoundingClientRect();
-      const restCx = rect.left + rect.width * 0.5;
-      const restCy = rect.top + rect.height * 0.5;
-      const shiftX = Math.max(-32, Math.min(76, e.clientX - restCx));
-      const shiftY = Math.max(-76, Math.min(32, e.clientY - restCy));
+      this.recalcJoystickBounds();
+      const restCx = this.joyRestCx;
+      const restCy = this.joyRestCy;
+      const maxShift = Math.max(24, this.joyMaxRadius * 1.15);
+      const shiftX = Math.max(-maxShift * 0.55, Math.min(maxShift, e.clientX - restCx));
+      const shiftY = Math.max(-maxShift, Math.min(maxShift * 0.55, e.clientY - restCy));
       this.joyBaseEl.style.transform = `translate(${shiftX.toFixed(1)}px, ${shiftY.toFixed(1)}px)`;
       this.joyOriginX = restCx + shiftX;
       this.joyOriginY = restCy + shiftY;

@@ -1178,7 +1178,7 @@ export interface SavedProgress {
 }
 
 const STORAGE_KEY = 'play_it_cool_progress_v1';
-const GRADE_ORDER: Record<ScoreGrade, number> = { S: 4, A: 3, B: 2, C: 1 };
+const GRADE_ORDER: Record<ScoreGrade, number> = { 'S+': 5, S: 4, A: 3, B: 2, C: 1 };
 
 function loadProgress(): SavedProgress {
   const defaults: SavedProgress = {

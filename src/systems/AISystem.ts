@@ -16,6 +16,69 @@ import {
   type Vec2Point,
 } from '../engine/Pathfinding';
 import type { EmoteSystem } from './EmoteSystem';
+import type { DisguiseId } from './DisguiseSystem';
+
+function createEnforcerEyeSprite(): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    // Warm golden halo
+    const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 54);
+    grad.addColorStop(0, 'rgba(255, 224, 102, 0.92)');
+    grad.addColorStop(0.65, 'rgba(255, 196, 56, 0.35)');
+    grad.addColorStop(1, 'rgba(255, 196, 56, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(64, 64, 54, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp golden-white Enforcer Eye icon (Hitman-style!)
+    ctx.beginPath();
+    ctx.moveTo(20, 64);
+    ctx.quadraticCurveTo(64, 24, 108, 64);
+    ctx.quadraticCurveTo(64, 104, 20, 64);
+    ctx.closePath();
+    ctx.fillStyle = '#fffdf5';
+    ctx.fill();
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#3b2314';
+    ctx.stroke();
+
+    // Golden iris + dark pupil + catchlight
+    ctx.beginPath();
+    ctx.arc(64, 64, 17, 0, Math.PI * 2);
+    ctx.fillStyle = '#f2a218';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#3b2314';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(64, 64, 8, 0, Math.PI * 2);
+    ctx.fillStyle = '#24140a';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(69, 59, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.46, 0.46, 1);
+  sprite.position.set(0, 1.88, 0);
+  sprite.renderOrder = 62;
+  return sprite;
+}
 
 /**
  * Strict Pelaminan Stage Exclusion Zone (covers entire raised dais, front steps & floral urn flanks)
@@ -54,7 +117,7 @@ export interface WeddingChairSpot {
 }
 
 /**
- * All 30 Aula Utama wedding guest chairs with safe aisle approach points (never inside row colliders).
+ * All 30 Aula Utama wedding guest chairs + 4 VIP Lounge chairs with safe aisle approach points.
  */
 export const WEDDING_CHAIR_SPOTS: readonly WeddingChairSpot[] = (() => {
   const spots: WeddingChairSpot[] = [];
@@ -72,6 +135,23 @@ export const WEDDING_CHAIR_SPOTS: readonly WeddingChairSpot[] = (() => {
         faceRotY: Math.PI, // Cleanly facing the Pelaminan stage!
       });
     }
+  }
+  // 4 VIP Lounge chairs around the VIP Lounge tables!
+  const vipChairs: Array<{ sx: number; sz: number; ax: number; az: number; rot: number }> = [
+    { sx: 20.5, sz: 4.8, ax: 19.4, az: 4.8, rot: Math.PI / 2 },
+    { sx: 23.9, sz: 4.8, ax: 24.9, az: 4.8, rot: -Math.PI / 2 },
+    { sx: 17.2, sz: -3.2, ax: 16.2, az: -3.2, rot: Math.PI / 2 },
+    { sx: 23.4, sz: -3.2, ax: 24.4, az: -3.2, rot: -Math.PI / 2 },
+  ];
+  for (const vc of vipChairs) {
+    spots.push({
+      id: id++,
+      seatX: vc.sx,
+      seatZ: vc.sz,
+      approachX: vc.ax,
+      approachZ: vc.az,
+      faceRotY: vc.rot,
+    });
   }
   return spots;
 })();
@@ -117,12 +197,19 @@ const MINGLE_PAIR_SLOTS: ReadonlyArray<{
   a: { x: number; z: number };
   b: { x: number; z: number };
 }> = [
+  // Zone 2: Aula Utama open aisles
   { a: { x: -1.75, z: 4.8 }, b: { x: -0.55, z: 4.8 } },
   { a: { x: 0.85, z: 3.4 }, b: { x: 2.05, z: 3.4 } },
   { a: { x: -1.75, z: -2.2 }, b: { x: -0.55, z: -2.2 } },
   { a: { x: 0.85, z: -5.8 }, b: { x: 2.05, z: -5.8 } },
   { a: { x: -1.5, z: -8.6 }, b: { x: -0.25, z: -8.6 } },
   { a: { x: 8.6, z: -4.6 }, b: { x: 8.6, z: -3.4 } },
+  // Zone 1: Parkiran & Gerbang entrance chatter
+  { a: { x: -2.8, z: 15.2 }, b: { x: -1.5, z: 15.2 } },
+  { a: { x: 1.8, z: 14.8 }, b: { x: 3.1, z: 14.8 } },
+  // Zone 4: VIP Lounge mingling near VIP tables
+  { a: { x: 18.2, z: 4.2 }, b: { x: 19.6, z: 4.2 } },
+  { a: { x: 17.8, z: -4.4 }, b: { x: 19.2, z: -4.4 } },
 ];
 
 /** Strictly in front of (NEVER on!) the Pelaminan stage (z >= -13.35) */
@@ -206,7 +293,7 @@ export class LivingWeddingNpcDirector {
   }
 
   public createBrain(index: number, id: string): LivingNpcBrain {
-    const isKru = index >= 13; // NPCs 13 & 14 are Kru Katering!
+    const isKru = index >= 12; // NPCs 12, 13 & 14 are 3 active Kru Katering!
     const discoAngle = (index / 15) * Math.PI * 2;
     const brain: LivingNpcBrain = {
       id,
@@ -221,7 +308,7 @@ export class LivingWeddingNpcDirector {
       actionAnim: 'idle',
       chairId: null,
       minglePairIdx: null,
-      kruStopIdx: index === 13 ? 0 : 3,
+      kruStopIdx: isKru ? ((index - 12) * 2) % KRU_KATERING_STOPS.length : 0,
       discoTargetX: Math.cos(discoAngle) * 1.85,
       discoTargetZ: -7.5 + (index % 8) * 1.95,
       angryTimer: 0,
@@ -230,14 +317,14 @@ export class LivingWeddingNpcDirector {
       reactLookZ: 0,
     };
 
-    // Seed initial diverse wedding activities so the hall feels alive from second 0!
+    // Seed initial diverse multi-zone wedding activities so all 4 zones feel alive from second 0!
     if (isKru) {
       this.assignKruNextStop(brain);
     } else if (index < 4) {
       this.assignSitChair(brain);
-    } else if (index < 7) {
+    } else if (index < 6) {
       this.assignQueueBuffet(brain);
-    } else if (index < 11) {
+    } else if (index < 10) {
       this.assignMingling(brain);
     } else {
       this.assignPhotoPose(brain);
@@ -401,13 +488,18 @@ export interface AiFrameInput {
   dt: number;
   elapsed: number;
   playerPos: THREE.Vector3;
+  playerRotY?: number;
   playerEyeHeight: number;
   playerAlertBoost: boolean;
   woHighAlert: boolean;
   suspicion: number;
   hasNameTag: boolean;
+  disguiseId?: DisguiseId;
   playerFakeCalling: boolean;
   playerActivelyEating: boolean;
+  playerSeated?: boolean;
+  playerSitCaughtMidChase?: boolean;
+  playerCrowdBlending?: boolean;
   playerHidden: boolean;
   hideCaught: boolean;
   isBlackoutActive: boolean;
@@ -421,6 +513,8 @@ export interface AiFrameInput {
 
 export interface AiFrameOutput {
   playerInWoVisionCone: boolean;
+  enforcerSpottedBluff: boolean;
+  starePenaltyTriggered: boolean;
   dikaSpottedPlayer: boolean;
   detectingWoPos: THREE.Vector3 | null;
   allAgentPositions: Array<{ id: string; pos: THREE.Vector3; isGuard: boolean }>;
@@ -429,6 +523,11 @@ export interface AiFrameOutput {
 
 interface WoGuardAgent {
   id: string;
+  isEnforcer: boolean;
+  enforcerEyeSprite: THREE.Sprite | null;
+  enforcerBarkCooldown: number;
+  stareTimer: number;
+  stareBarkCooldown: number;
   rig: CharacterRig;
   animator: CharacterAnimator;
   navigator: NpcNavigator;
@@ -510,6 +609,8 @@ export class AISystem {
   private readonly colScratch: CollisionResolution = { x: 0, z: 0, collided: false };
   private readonly frameOut: AiFrameOutput = {
     playerInWoVisionCone: false,
+    enforcerSpottedBluff: false,
+    starePenaltyTriggered: false,
     dikaSpottedPlayer: false,
     detectingWoPos: null,
     allAgentPositions: [],
@@ -758,12 +859,21 @@ export class AISystem {
     const isSafelyHidden = input.playerHidden && !input.hideCaught;
 
     let playerInCone = false;
+    let enforcerSpottedBluff = false;
+    let starePenaltyTriggered = false;
     let hasDetectingWo = false;
+    const disguise = input.disguiseId ?? 'batik_tamu';
+    const isSeatedSafe = Boolean(input.playerSeated && !input.playerSitCaughtMidChase);
 
-    // 1. Update 3x Staff WO Patrol, A* Chase, Vision Cones, Blackout Chaos & Eye-Contact
+    // 1. Update 3x Staff WO Patrol, A* Chase, Vision Cones, Kepala WO Enforcer, Staring & Blackout Chaos
     for (let i = 0; i < this.woGuards.length; i++) {
       const wo = this.woGuards[i];
       const pos = wo.rig.root.position;
+      if (wo.enforcerBarkCooldown > 0) wo.enforcerBarkCooldown = Math.max(0, wo.enforcerBarkCooldown - worldDt);
+      if (wo.stareBarkCooldown > 0) wo.stareBarkCooldown = Math.max(0, wo.stareBarkCooldown - worldDt);
+      if (wo.enforcerEyeSprite) {
+        wo.enforcerEyeSprite.position.y = 1.88 + Math.sin(input.elapsed * 3.8) * 0.05;
+      }
 
       const baseRange = input.woHighAlert ? wo.baseConeRange + 0.8 : wo.baseConeRange;
       const coneRange = input.isBlackoutActive ? baseRange * 0.44 : baseRange;
@@ -789,11 +899,51 @@ export class AISystem {
         }
       }
 
+      // Act Normal Trigger: Standing uncomfortably close (<1.25m) staring directly at a WO for >2.5s!
+      if (
+        !input.isMatchEnded &&
+        !isSafelyHidden &&
+        !isSeatedSafe &&
+        !input.playerActivelyEating &&
+        !input.playerFakeCalling &&
+        !input.playerCrowdBlending &&
+        disguise !== 'staff_wo' &&
+        dist < 1.25
+      ) {
+        const pYaw = input.playerRotY ?? 0;
+        const angPlayerToWo = Math.atan2(pos.x - input.playerPos.x, pos.z - input.playerPos.z);
+        let faceDiff = angPlayerToWo - pYaw;
+        while (faceDiff > Math.PI) faceDiff -= Math.PI * 2;
+        while (faceDiff < -Math.PI) faceDiff += Math.PI * 2;
+        if (Math.abs(faceDiff) < 0.72) {
+          wo.stareTimer += worldDt;
+          if (wo.stareTimer >= 2.5 && wo.stareBarkCooldown <= 0) {
+            wo.stareTimer = 0;
+            wo.stareBarkCooldown = 7.0;
+            starePenaltyTriggered = true;
+            this.emotes.spawnBubble('Ngapain ngeliatin saya terus?!', 'alert', wo.rig.root, 2.8);
+          }
+        } else {
+          wo.stareTimer = Math.max(0, wo.stareTimer - worldDt * 1.5);
+        }
+      } else {
+        wo.stareTimer = Math.max(0, wo.stareTimer - worldDt * 2.0);
+      }
+
       wo.detecting = seesPlayer;
       if (seesPlayer) {
         playerInCone = true;
         hasDetectingWo = true;
         this.detectingWoPosScratch.copy(pos);
+
+        // THE ENFORCER TWIST (Kepala WO): Spots fake staff_wo uniform fast!
+        if (wo.isEnforcer && disguise === 'staff_wo') {
+          enforcerSpottedBluff = true;
+          if (wo.enforcerBarkCooldown <= 0) {
+            wo.enforcerBarkCooldown = 5.5;
+            this.emotes.spawnBubble('Heh! Anak baru dari vendor mana?!', 'alert', wo.rig.root, 3.0);
+          }
+        }
       }
 
       // Color-code the ground Vision Cone
@@ -935,10 +1085,27 @@ export class AISystem {
       const playerImmune =
         input.playerFakeCalling ||
         input.playerActivelyEating ||
+        isSeatedSafe ||
+        Boolean(input.playerCrowdBlending) ||
+        disguise === 'staff_wo' ||
         isSafelyHidden ||
         input.isBlackoutActive ||
         input.isMatchEnded ||
         this.qteActive;
+
+      // Wearing staff_wo uniform makes Ibu Kepo politely back off!
+      if (
+        disguise === 'staff_wo' &&
+        ibu.state === 'roam' &&
+        ibu.cooldownTimer <= 0 &&
+        dist <= 3.1 &&
+        !input.isMatchEnded &&
+        !isSafelyHidden
+      ) {
+        ibu.state = 'cooldown';
+        ibu.cooldownTimer = 7.0;
+        this.emotes.spawnBubble('Eh maaf Mas Panitia!', 'cream', ibu.rig.root, 2.4);
+      }
 
       if (!input.isMatchEnded && !isSafelyHidden) {
         ibu.animator.updateEyeContact(
@@ -1112,6 +1279,8 @@ export class AISystem {
     }
 
     this.frameOut.playerInWoVisionCone = playerInCone;
+    this.frameOut.enforcerSpottedBluff = enforcerSpottedBluff;
+    this.frameOut.starePenaltyTriggered = starePenaltyTriggered;
     this.frameOut.dikaSpottedPlayer = dikaSpottedPlayer;
     this.frameOut.detectingWoPos = hasDetectingWo ? this.detectingWoPosScratch : null;
     this.frameOut.triggeredQte = triggeredQte;
@@ -1208,10 +1377,19 @@ export class AISystem {
     ];
 
     configs.forEach((cfg, idx) => {
-      const rig = createCharacter('wo_staff', { displayName: `WO #${idx + 1}` });
+      const isEnforcer = cfg.id === 'wo_vip_guard';
+      const rig = createCharacter('wo_staff', {
+        displayName: isEnforcer ? 'Kepala WO' : `WO #${idx + 1}`,
+      });
       const start = cfg.waypoints[0];
       rig.root.position.set(start.x, 0, start.z);
       this.scene.add(rig.root);
+
+      let enforcerEyeSprite: THREE.Sprite | null = null;
+      if (isEnforcer) {
+        enforcerEyeSprite = createEnforcerEyeSprite();
+        rig.root.add(enforcerEyeSprite);
+      }
 
       const baseConeRange = 6.0;
       const halfAngle = 0.56;
@@ -1270,6 +1448,11 @@ export class AISystem {
 
       this.woGuards.push({
         id: cfg.id,
+        isEnforcer,
+        enforcerEyeSprite,
+        enforcerBarkCooldown: 0,
+        stareTimer: 0,
+        stareBarkCooldown: 0,
         rig,
         animator: new CharacterAnimator(rig, 'walk', idx * 1.1),
         navigator: new NpcNavigator(),

@@ -10,6 +10,11 @@ import type {
   StateSyncListener,
 } from '../types/game.types';
 import type { McChaosEventId } from '../systems/WeddingEventDirector';
+import {
+  decodeDisguiseId,
+  encodeDisguiseId,
+  type DisguiseId,
+} from '../systems/DisguiseSystem';
 import { getSupabaseClient, isOnlineConfigured } from './supabaseClient';
 
 export type MpRolePreference = 'auto' | 'penyusup' | 'wo';
@@ -60,6 +65,8 @@ export interface CompactPlayerPacket {
   es: 0 | 1;
   sk: number;
   pk?: 0 | 1;
+  /** Optional Hitman-Lite disguise code: 0=batik_tamu, 1=kru_katering, 2=staff_wo */
+  dg?: 0 | 1 | 2;
   ts: number;
 }
 
@@ -192,6 +199,7 @@ export interface RemotePlayerTransform {
   escaped: boolean;
   skin: number;
   pocketLoot?: boolean;
+  disguiseId?: DisguiseId;
   timestamp: number;
 }
 
@@ -541,6 +549,7 @@ export class SupabaseStateSync implements IStateSync {
         escaped: pkt.es === 1,
         skin: pkt.sk,
         pocketLoot: pkt.pk === 1,
+        disguiseId: decodeDisguiseId(pkt.dg),
         timestamp: pkt.ts,
       };
 
@@ -779,6 +788,7 @@ export class SupabaseStateSync implements IStateSync {
       escaped: boolean;
       skin: number;
       pocketLoot?: boolean;
+      disguiseId?: DisguiseId;
     },
     force = false,
   ): void {
@@ -803,6 +813,7 @@ export class SupabaseStateSync implements IStateSync {
       es: data.escaped ? 1 : 0,
       sk: data.skin,
       pk: data.pocketLoot ? 1 : 0,
+      dg: data.disguiseId ? encodeDisguiseId(data.disguiseId) : 0,
       ts: Math.round(now),
     };
 

@@ -469,6 +469,7 @@ export class VFXManager {
         this.sparkleInst.setMatrixAt(cluster.startIndex + idx, this.dummy.matrix);
       }
     }
+    this.sparkleInst.visible = anyActiveSparkle;
     if (anyActiveSparkle) {
       this.sparkleInst.instanceMatrix.needsUpdate = true;
     }

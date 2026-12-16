@@ -11,7 +11,7 @@ export type MatchPhase =
   | 'viral_win'
   | 'lose';
 
-export type ScoreGrade = 'S' | 'A' | 'B' | 'C';
+export type ScoreGrade = 'S+' | 'S' | 'A' | 'B' | 'C';
 
 export interface EndScreenStats {
   elapsedSeconds: number;
@@ -19,6 +19,8 @@ export interface EndScreenStats {
   peakSuspicion: number;
   hasNameTag: boolean;
   currentAct?: CampaignAct;
+  sideQuestsCompleted?: number;
+  sideQuestsTotal?: number;
 }
 
 export interface GameStateCallbacks {
@@ -35,7 +37,18 @@ export function formatMatchTime(totalSeconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function computeStars(stats: EndScreenStats, isSpecial: boolean): 1 | 2 | 3 {
+  const bonus = stats.sideQuestsCompleted ?? 0;
+  if (bonus >= 2 || (isSpecial && bonus >= 1)) return 3;
+  if (bonus >= 1 || stats.finalSuspicion < 40) return 2;
+  return 1;
+}
+
 function computeGrade(stats: EndScreenStats, isSpecial: boolean): ScoreGrade {
+  const bonus = stats.sideQuestsCompleted ?? 0;
+  if ((isSpecial && bonus >= 1) || (stats.finalSuspicion < 25 && stats.elapsedSeconds < 165 && bonus >= 2)) {
+    return 'S+';
+  }
   if (isSpecial) return 'S';
   if (stats.finalSuspicion < 25 && stats.elapsedSeconds < 145) return 'S';
   if (stats.finalSuspicion < 50 && stats.elapsedSeconds < 210) return 'A';
@@ -341,10 +354,21 @@ export class GameStateManager {
     const secondChanceHtml = opts.showSecondChance
       ? `<button type="button" class="end-btn secondary" data-action="second-chance">${tr.btnSecondChance}</button>`
       : '';
+    const isWin = opts.tone !== 'lose';
+    const stars = isWin ? computeStars(opts.stats, opts.tone === 'secret' || opts.tone === 'viral') : 0;
+    const starsHtml = isWin
+      ? `<div class="end-stars-strip" aria-label="${stars} of 3 stars">
+          ${[1, 2, 3].map((n) => `<span class="end-star ${n <= stars ? 'lit' : ''}">★</span>`).join('')}
+        </div>`
+      : '';
+    const bonusDone = opts.stats.sideQuestsCompleted ?? 0;
+    const bonusTotal = opts.stats.sideQuestsTotal ?? 4;
+    const displayGrade = opts.tone === 'viral' ? 'S+' : opts.grade;
 
     this.overlayEl.innerHTML = `
       <div class="end-card cream-card tone-${opts.tone}">
         <div class="end-pill-badge">${opts.badgeIcon} ${opts.badgeText}</div>
+        ${starsHtml}
         <h1 class="end-title">${opts.title}</h1>
         <p class="end-story">${opts.subtitle}</p>
         <div class="end-stats-row">
@@ -357,14 +381,14 @@ export class GameStateManager {
             <span class="end-stat-val">${Math.round(opts.stats.finalSuspicion)}%</span>
           </div>
           <div class="end-stat">
-            <span class="end-stat-label">${tr.statDisguise}</span>
-            <span class="end-stat-val">${opts.stats.hasNameTag ? tr.disguiseYes : tr.disguiseNo}</span>
+            <span class="end-stat-label">Misi Bonus</span>
+            <span class="end-stat-val">${bonusDone}/${bonusTotal}</span>
           </div>
           ${
-            opts.tone !== 'lose'
+            isWin
               ? `<div class="end-stat grade-stat">
                   <span class="end-stat-label">${tr.statGrade}</span>
-                  <span class="end-stat-val">${opts.tone === 'viral' ? 'S+' : opts.grade}</span>
+                  <span class="end-stat-val">${displayGrade}</span>
                 </div>`
               : ''
           }

@@ -23,6 +23,13 @@ function buildHallChairs(): InstancedPlacement[] {
       chairs.push({ x, z, rotationY: Math.PI });
     }
   }
+  // 4 VIP Lounge chairs flanking the VIP Lounge tables!
+  chairs.push(
+    { x: 20.5, z: 4.8, rotationY: Math.PI / 2 },
+    { x: 23.9, z: 4.8, rotationY: -Math.PI / 2 },
+    { x: 17.2, z: -3.2, rotationY: Math.PI / 2 },
+    { x: 23.4, z: -3.2, rotationY: -Math.PI / 2 },
+  );
   return chairs;
 }
 
@@ -222,15 +229,45 @@ function buildInteriorWalls(): InteriorWallSegment[] {
 }
 
 /**
- * Lively ambient Guest NPCs + Receptionist + Organ Tunggal Keyboardist:
- * - 6 seated wedding guests facing Pelaminan
- * - 3 strolling guests gliding cleanly along open aisles
- * - 1 Penerima Tamu receptionist behind Meja Buku Tamu
- * - 1 Organ Tunggal keyboardist grooving on the SE corner stage
+ * Natural Multi-Zone NPC Distribution across ALL 4 Zones:
+ * - Zone 1 (Parkiran & Gerbang): 2 arriving/chatting guests + Receptionist (+ Kang Parkir in AISystem)
+ * - Zone 2 (Aula Utama & Prasmanan): 6 seated guests + 4 strolling/queuing guests + Organ Tunggal Keyboardist
+ * - Zone 3 (Dapur Katering): 3 active Kru Katering NPCs (white aprons!) refilling dishes between Kitchen & Buffet
+ * - Zone 4 (VIP Lounge): 2 VIP guests mingling near VIP tables (+ patrolling WO in AISystem)
  */
 function buildAmbientGuestSpawns(): MapSpawnPoint[] {
   return [
-    // 3 Strolling Guests along wide Aula Utama aisles
+    // === ZONE 1 (Parkiran & Gerbang): 2 guests arriving/chatting near entrance ===
+    {
+      id: 'guest_parkir_01',
+      role: 'guest_npc',
+      position: { x: -3.2, y: 0, z: 16.4 },
+      rotationY: 0.45,
+      variantIndex: 0,
+      initialAnimation: 'walk',
+      patrolWaypoints: [
+        { x: -3.2, y: 0, z: 16.4 },
+        { x: -1.8, y: 0, z: 13.8 },
+        { x: 1.9, y: 0, z: 14.4 },
+        { x: -2.4, y: 0, z: 17.8 },
+      ],
+    },
+    {
+      id: 'guest_parkir_02',
+      role: 'guest_npc',
+      position: { x: 2.6, y: 0, z: 15.2 },
+      rotationY: -0.7,
+      variantIndex: 2,
+      initialAnimation: 'walk',
+      patrolWaypoints: [
+        { x: 2.6, y: 0, z: 15.2 },
+        { x: 4.8, y: 0, z: 14.2 },
+        { x: 3.0, y: 0, z: 12.6 },
+        { x: 1.2, y: 0, z: 16.6 },
+      ],
+    },
+
+    // === ZONE 2 (Aula Utama & Prasmanan): 4 actively strolling/queuing guests ===
     {
       id: 'guest_01',
       role: 'guest_npc',
@@ -268,13 +305,27 @@ function buildAmbientGuestSpawns(): MapSpawnPoint[] {
       initialAnimation: 'walk',
       patrolWaypoints: [
         { x: -8.8, y: 0, z: 2.0 },
-        { x: -8.8, y: 0, z: -5.4 },
-        { x: -1.2, y: 0, z: -11.4 },
-        { x: -8.8, y: 0, z: -2.0 },
+        { x: -9.4, y: 0, z: -4.8 },
+        { x: -1.2, y: 0, z: -12.4 },
+        { x: -8.8, y: 0, z: -1.8 },
+      ],
+    },
+    {
+      id: 'guest_04_stroll',
+      role: 'guest_npc',
+      position: { x: 0.8, y: 0, z: -12.4 },
+      rotationY: Math.PI,
+      variantIndex: 0,
+      initialAnimation: 'walk',
+      patrolWaypoints: [
+        { x: 0.8, y: 0, z: -12.4 },
+        { x: -2.0, y: 0, z: -12.2 },
+        { x: -9.2, y: 0, z: -0.4 },
+        { x: -1.4, y: 0, z: 3.4 },
       ],
     },
 
-    // 6 Seated Wedding Guests neatly occupying chairs across left & right hall rows
+    // === ZONE 2: 6 Seated Wedding Guests neatly occupying chairs across left & right hall rows ===
     {
       id: 'guest_04',
       role: 'guest_npc',
@@ -328,6 +379,84 @@ function buildAmbientGuestSpawns(): MapSpawnPoint[] {
       variantIndex: 1,
       initialAnimation: 'nod',
       seated: true,
+    },
+
+    // === ZONE 3 (Dapur Katering): 3 active Kru Katering NPCs (white aprons!) ===
+    {
+      id: 'kru_katering_01',
+      role: 'guest_npc',
+      position: { x: -22.2, y: 0, z: -4.2 },
+      rotationY: Math.PI / 2,
+      variantIndex: 0,
+      initialAnimation: 'walk',
+      isKruKatering: true,
+      patrolWaypoints: [
+        { x: -22.2, y: 0, z: -4.2 },
+        { x: -15.6, y: 0, z: 5.8 },
+        { x: -9.6, y: 0, z: 0.4 },
+        { x: -15.6, y: 0, z: 5.8 },
+      ],
+    },
+    {
+      id: 'kru_katering_02',
+      role: 'guest_npc',
+      position: { x: -17.4, y: 0, z: -11.2 },
+      rotationY: -Math.PI / 2,
+      variantIndex: 1,
+      initialAnimation: 'walk',
+      isKruKatering: true,
+      patrolWaypoints: [
+        { x: -17.4, y: 0, z: -11.2 },
+        { x: -9.6, y: 0, z: -4.6 },
+        { x: -15.2, y: 0, z: -11.2 },
+        { x: -21.8, y: 0, z: -6.2 },
+      ],
+    },
+    {
+      id: 'kru_katering_03',
+      role: 'guest_npc',
+      position: { x: -17.2, y: 0, z: -1.8 },
+      rotationY: 0,
+      variantIndex: 2,
+      initialAnimation: 'walk',
+      isKruKatering: true,
+      patrolWaypoints: [
+        { x: -17.2, y: 0, z: -1.8 },
+        { x: -21.6, y: 0, z: 0.8 },
+        { x: -16.8, y: 0, z: 5.6 },
+        { x: -9.6, y: 0, z: -2.0 },
+        { x: -15.4, y: 0, z: -11.0 },
+      ],
+    },
+
+    // === ZONE 4 (VIP Lounge): 2 VIP guests mingling near VIP tables ===
+    {
+      id: 'guest_vip_01',
+      role: 'guest_npc',
+      position: { x: 18.8, y: 0, z: 4.2 },
+      rotationY: 1.2,
+      variantIndex: 1,
+      initialAnimation: 'walk',
+      patrolWaypoints: [
+        { x: 18.8, y: 0, z: 4.2 },
+        { x: 20.4, y: 0, z: 5.8 },
+        { x: 17.4, y: 0, z: 2.2 },
+        { x: 16.6, y: 0, z: -4.0 },
+      ],
+    },
+    {
+      id: 'guest_vip_02',
+      role: 'guest_npc',
+      position: { x: 17.6, y: 0, z: -4.6 },
+      rotationY: -0.8,
+      variantIndex: 2,
+      initialAnimation: 'walk',
+      patrolWaypoints: [
+        { x: 17.6, y: 0, z: -4.6 },
+        { x: 22.8, y: 0, z: -4.4 },
+        { x: 23.6, y: 0, z: -1.2 },
+        { x: 18.4, y: 0, z: -2.2 },
+      ],
     },
 
     // Penerima Tamu (Guestbook Receptionist standing behind Meja Buku Tamu at Zone 1 gate!)

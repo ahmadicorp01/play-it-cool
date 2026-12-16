@@ -18,6 +18,7 @@ import type { EmoteSystem, TacticalEmoteId } from './EmoteSystem';
 import type { VFXManager } from '../graphics/VFXManager';
 import type { SoundEngine } from '../audio/SoundEngine';
 import type { McChaosEventId } from './WeddingEventDirector';
+import { applyDisguiseToRig, type DisguiseId } from './DisguiseSystem';
 import {
   computeRoundComedyAwards,
   MP_QUICK_CHAT_LINES,
@@ -83,6 +84,7 @@ export interface MpRemotePlayer {
   woFlashlightBeam: THREE.Mesh | null;
   pocketBulgeMesh: THREE.Group | null;
   pocketLoot: boolean;
+  disguiseId: DisguiseId;
   steamAccum: number;
   // 60 FPS Entity Interpolation state
   targetX: number;
@@ -159,22 +161,26 @@ export const MP_NPC_MIMIC_SPEED = 1.65;
 export const POS_SATPAM_POS = new THREE.Vector3(-5.8, 0, 14.6);
 
 const FIFTEEN_NPC_SPAWNS: Array<{ skin: number; x: number; z: number }> = [
+  // Zone 2: Seated / Hall guests
   { skin: 0, x: -5.3, z: -5.4 },
   { skin: 1, x: 5.3, z: -2.6 },
   { skin: 2, x: -3.8, z: 0.2 },
   { skin: 3, x: 3.8, z: -8.2 },
+  // Zone 2: Buffet & Pelaminan guests
   { skin: 0, x: -9.5, z: 0.4 },
-  { skin: 1, x: -9.5, z: -2.2 },
-  { skin: 2, x: -9.5, z: -4.4 },
-  { skin: 3, x: -1.7, z: 4.8 },
-  { skin: 0, x: -0.5, z: 4.8 },
-  { skin: 1, x: 0.9, z: -5.8 },
-  { skin: 2, x: 2.0, z: -5.8 },
+  { skin: 1, x: -9.5, z: -4.4 },
   { skin: 3, x: -1.2, z: -12.8 },
   { skin: 0, x: 1.2, z: -12.8 },
-  // 2x Kru Katering (indices 13 & 14) cycling between Buffet & Dapur!
-  { skin: 1, x: -10.0, z: -1.4 },
-  { skin: 2, x: -18.5, z: -4.5 },
+  // Zone 1: Parkiran & Entrance arriving guests
+  { skin: 2, x: -2.6, z: 15.2 },
+  { skin: 1, x: 2.2, z: 14.8 },
+  // Zone 4: VIP Lounge mingling guests
+  { skin: 0, x: 18.4, z: 4.2 },
+  { skin: 2, x: 18.0, z: -4.4 },
+  // Zone 3: 3x Kru Katering (indices 12, 13 & 14) wearing white aprons cycling between Dapur & Buffet!
+  { skin: 0, x: -10.0, z: -1.4 },
+  { skin: 1, x: -18.5, z: -4.5 },
+  { skin: 2, x: -16.8, z: 5.4 },
 ];
 
 const BLACKOUT_PANIC_BUBBLES: readonly string[] = [
@@ -409,16 +415,22 @@ function shortestAngleLerp(current: number, target: number, alpha: number): numb
   return current + diff * alpha;
 }
 
-function createCharacterForSkin(role: MpRole, skin: number, displayName: string): CharacterRig {
+function createCharacterForSkin(
+  role: MpRole,
+  skin: number,
+  displayName: string,
+  isKruKatering = false,
+): CharacterRig {
   if (role === 'wo') {
     return createCharacter('wo_staff', { displayName });
   }
-  if (skin === 3) {
+  if (skin === 3 && !isKruKatering) {
     return createCharacter('ibu_kepo', { displayName });
   }
   return createCharacter('guest_npc', {
     variantIndex: ((skin % 3) + 3) % 3,
     displayName,
+    isKruKatering,
   });
 }
 
@@ -696,6 +708,9 @@ export class MultiplayerMatchController {
   private localCarriedLoot: ItemType = 'none';
   private localLootPocketed = false;
   private localPocketBulgeMesh: THREE.Group | null = null;
+  private localDisguise: DisguiseId = 'batik_tamu';
+  private localSwapBoothCooldown = 0;
+  private localCrowdBlendTimer = 0;
   private localDetectiveCooldown = 0;
   private localQuickChatCooldown = 0;
   private fuseSabotageCooldown = 0;
@@ -860,6 +875,110 @@ export class MultiplayerMatchController {
 
   public getLocalCarriedLoot(): ItemType {
     return this.localCarriedLoot;
+  }
+
+  public getLocalDisguise(): DisguiseId {
+    return this.localDisguise;
+  }
+
+  public getSwapBoothCooldown(): number {
+    return this.localSwapBoothCooldown;
+  }
+
+  public isLocalCrowdBlending(): boolean {
+    return this.localCrowdBlendTimer > 0.05;
+  }
+
+  public swapLocalDisguise(next: DisguiseId): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) {
+      return false;
+    }
+    this.localDisguise = next;
+    if (this.localRig) {
+      applyDisguiseToRig(this.localRig, next);
+    }
+    this.sound.playHideSlip(true);
+    const label =
+      next === 'kru_katering'
+        ? '👨‍🍳 Menyamar jadi Kru Katering!'
+        : next === 'staff_wo'
+          ? '🕶️ Menyamar pakai Jas Staf WO!'
+          : '👕 Kembali pakai Batik Tamu!';
+    this.callbacks.onToast(label, 'good');
+    return true;
+  }
+
+  /**
+   * Mabar Online Identity Swap Booth (Bilik Ruang Ganti, 30s cooldown):
+   * Randomizes Penyusup's Guest Batik / Kebaya color & pattern so a WO who memorized their shirt gets outplayed!
+   */
+  public useIdentitySwapBooth(isFps: boolean): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) {
+      return false;
+    }
+    if (this.localSwapBoothCooldown > 0.05) {
+      this.sound.playUiClick();
+      this.callbacks.onToast(
+        `⏳ Bilik Ruang Ganti cooldown ${Math.ceil(this.localSwapBoothCooldown)}d lagi!`,
+      );
+      return false;
+    }
+
+    const candidates = [0, 1, 2, 3].filter((s) => s !== this.localSkin);
+    const nextSkin = candidates[Math.floor(Math.random() * candidates.length)];
+    this.localSkin = nextSkin;
+    this.localDisguise = 'batik_tamu';
+    this.localSwapBoothCooldown = 30.0;
+
+    if (this.localRig) {
+      const prevPos = this.localRig.root.position.clone();
+      const prevRot = this.localRig.root.rotation.y;
+      this.scene.remove(this.localRig.root);
+      const newRig = createCharacterForSkin('penyusup', nextSkin, this.localNickname);
+      newRig.root.position.copy(prevPos);
+      newRig.root.rotation.y = prevRot;
+      newRig.setBodyVisible(!isFps);
+      this.scene.add(newRig.root);
+      const bulge = createPocketBulgeVisual();
+      newRig.torso.add(bulge);
+      this.localPocketBulgeMesh = bulge;
+      this.localRig = newRig;
+      this.localAnimator = new CharacterAnimator(newRig, 'idle');
+      this.localHeldMesh = null;
+      this.localHeldItem = 'none';
+      this.syncLocalVisibleHeldProp();
+    }
+
+    this.sound.playHideSlip(true);
+    this.callbacks.onToast(
+      '👕 Bilik Ruang Ganti! Warna Batik/Kebaya berubah — WO bakal bingung!',
+      'good',
+    );
+    return true;
+  }
+
+  public isNearChattingNpcs(x: number, z: number): boolean {
+    let nearby = 0;
+    for (let i = 0; i < this.mpNpcs.length; i++) {
+      const p = this.mpNpcs[i].rig.root.position;
+      const dSq = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z);
+      if (dSq <= 2.4 * 2.4) {
+        nearby++;
+        if (nearby >= 2 || this.mpNpcs[i].brain.activity === 'MINGLING') return true;
+      }
+    }
+    return false;
+  }
+
+  public triggerLocalCrowdBlend(): boolean {
+    if (!this.active || this.matchEnded || this.localIsCaught) return false;
+    this.localCrowdBlendTimer = 4.2;
+    this.sound.playUiClick();
+    if (this.localRig) {
+      this.emotes.spawnBubble('Haha iya bener banget!', 'cream', this.localRig.root, 2.6);
+    }
+    this.callbacks.onToast('🗣️ Nimbrung obrolan tamu! (Menyamar natural)', 'good');
+    return true;
   }
 
   public isLocalLootPocketed(): boolean {
@@ -1312,21 +1431,36 @@ export class MultiplayerMatchController {
   }
 
   private syncLocalVisibleHeldProp(): void {
-    const visibleItem: ItemType = this.localLootPocketed ? 'none' : this.localCarriedLoot;
-    if (this.localRig && this.localHeldItem !== visibleItem) {
+    const isHiddenInPocket = this.localLootPocketed || this.localIsCaught;
+    const visibleItem: ItemType = isHiddenInPocket ? 'none' : this.localCarriedLoot;
+    if (this.localRig && (this.localHeldItem !== visibleItem || visibleItem === 'none')) {
       if (this.localHeldMesh) {
+        this.localHeldMesh.visible = false;
         this.localRig.heldItemSocket.remove(this.localHeldMesh);
         this.localHeldMesh = null;
       }
-      const prop = this.createHeldPropMesh(visibleItem);
-      if (prop) {
-        this.localRig.heldItemSocket.add(prop);
-        this.localHeldMesh = prop;
+      if (visibleItem === 'none') {
+        this.localRig.clearHeldItem();
+      } else {
+        const prop = this.createHeldPropMesh(visibleItem);
+        if (prop) {
+          this.localRig.heldItemSocket.add(prop);
+          this.localHeldMesh = prop;
+        }
       }
       this.localHeldItem = visibleItem;
     }
     if (this.localPocketBulgeMesh) {
-      this.localPocketBulgeMesh.visible = this.isLocalLootPocketed();
+      // Strictly hide pocket bulge & ALL steam puffs whenever item is hidden/dropped/empty/caught!
+      this.setPocketSteamVisible(this.localPocketBulgeMesh, false);
+    }
+  }
+
+  private setPocketSteamVisible(bulgeGroup: THREE.Group, visible: boolean): void {
+    bulgeGroup.visible = visible;
+    for (let i = 0; i < 3; i++) {
+      const puff = bulgeGroup.getObjectByName(`steam_${i}`);
+      if (puff) puff.visible = visible;
     }
   }
 
@@ -1359,6 +1493,12 @@ export class MultiplayerMatchController {
     }
     if (this.localQuickChatCooldown > 0) {
       this.localQuickChatCooldown = Math.max(0, this.localQuickChatCooldown - dt);
+    }
+    if (this.localSwapBoothCooldown > 0) {
+      this.localSwapBoothCooldown = Math.max(0, this.localSwapBoothCooldown - dt);
+    }
+    if (this.localCrowdBlendTimer > 0) {
+      this.localCrowdBlendTimer = Math.max(0, this.localCrowdBlendTimer - dt);
     }
     if (this.fuseSabotageCooldown > 0) {
       this.fuseSabotageCooldown = Math.max(0, this.fuseSabotageCooldown - dt);
@@ -1471,6 +1611,7 @@ export class MultiplayerMatchController {
         escaped: this.localEscaped,
         skin: this.localSkin,
         pocketLoot: this.isLocalLootPocketed(),
+        disguiseId: this.localDisguise,
       });
     }
   }
@@ -1713,7 +1854,39 @@ export class MultiplayerMatchController {
     rp.escaped = pkt.escaped;
     rp.pocketLoot = Boolean(pkt.pocketLoot);
     if (rp.pocketBulgeMesh) {
-      rp.pocketBulgeMesh.visible = rp.pocketLoot && !rp.isCaught;
+      // Never leave lingering ghost steam when item is hidden in pocket or player is caught
+      this.setPocketSteamVisible(rp.pocketBulgeMesh, false);
+    }
+
+    // Live-swap remote player skin if they used the Mabar Identity Swap Booth!
+    if (typeof pkt.skin === 'number' && pkt.skin !== rp.skin && rp.role === 'penyusup') {
+      rp.skin = pkt.skin;
+      const oldPos = rp.rig.root.position.clone();
+      const oldRot = rp.rig.root.rotation.y;
+      this.scene.remove(rp.rig.root);
+      const newRig = createCharacterForSkin(rp.role, rp.skin, rp.nickname);
+      newRig.root.position.copy(oldPos);
+      newRig.root.rotation.y = oldRot;
+      this.scene.add(newRig.root);
+      if (rp.allyMarker) newRig.root.add(rp.allyMarker);
+      if (rp.dangerSprite) newRig.root.add(rp.dangerSprite);
+      if (rp.pocketBulgeMesh) newRig.torso.add(rp.pocketBulgeMesh);
+      rp.rig = newRig;
+      rp.animator = new CharacterAnimator(newRig, rp.animState);
+      rp.heldMesh = null;
+      if (rp.heldItemType !== 'none') {
+        this.setRemoteHeldItem(rp, rp.heldItemType);
+      }
+      if (rp.disguiseId !== 'batik_tamu') {
+        applyDisguiseToRig(rp.rig, rp.disguiseId);
+      }
+    }
+
+    // Live-swap remote Hitman-Lite disguise mesh!
+    const nextDisguise: DisguiseId = pkt.disguiseId ?? 'batik_tamu';
+    if (rp.disguiseId !== nextDisguise) {
+      rp.disguiseId = nextDisguise;
+      applyDisguiseToRig(rp.rig, nextDisguise);
     }
 
     if (!rp.initialized) {
@@ -3098,6 +3271,7 @@ export class MultiplayerMatchController {
       woFlashlightBeam,
       pocketBulgeMesh,
       pocketLoot: false,
+      disguiseId: 'batik_tamu',
       steamAccum: 0,
       targetX: sp.x,
       targetZ: sp.z,
@@ -3115,16 +3289,17 @@ export class MultiplayerMatchController {
     this.npcDirector.reset();
     for (let i = 0; i < FIFTEEN_NPC_SPAWNS.length; i++) {
       const cfg = FIFTEEN_NPC_SPAWNS[i];
-      const isKru = i >= 13;
+      const isKru = i >= 12;
       const rig = createCharacterForSkin(
         'penyusup',
         cfg.skin,
-        isKru ? `Kru Katering #${i - 12}` : `TamuMP_${i + 1}`,
+        isKru ? `Kru Katering #${i - 11}` : `TamuMP_${i + 1}`,
+        isKru,
       );
       rig.root.position.set(cfg.x, 0, cfg.z);
       this.scene.add(rig.root);
 
-      // Give the 2 Kru Katering NPCs a catering tray prop so walking into Dapur feels authentic!
+      // Give the 3 Kru Katering NPCs a catering tray prop so walking into Dapur feels authentic!
       if (isKru) {
         const tray = this.createHeldPropMesh('food_plate');
         if (tray) {
@@ -3135,6 +3310,7 @@ export class MultiplayerMatchController {
       const id = `mp_npc_${i}`;
       const brain = this.npcDirector.createBrain(i, id);
       const animator = new CharacterAnimator(rig, 'walk', i * 0.55);
+      const speedJitter = ((i % 4) - 1.5) * 0.1;
       this.mpNpcs.push({
         index: i,
         id,
@@ -3144,7 +3320,7 @@ export class MultiplayerMatchController {
         animator,
         navigator: new NpcNavigator(),
         brain,
-        moveSpeed: isKru ? MP_NPC_MIMIC_SPEED + 0.25 : MP_NPC_MIMIC_SPEED,
+        moveSpeed: isKru ? MP_NPC_MIMIC_SPEED + 0.25 + speedJitter : MP_NPC_MIMIC_SPEED + speedJitter,
         baseY: 0,
         targetX: cfg.x,
         targetZ: cfg.z,
@@ -3163,13 +3339,18 @@ export class MultiplayerMatchController {
 
   private setRemoteHeldItem(rp: MpRemotePlayer, itemType: ItemType): void {
     if (rp.heldMesh) {
+      rp.heldMesh.visible = false;
       rp.rig.heldItemSocket.remove(rp.heldMesh);
       rp.heldMesh = null;
     }
-    const mesh = this.createHeldPropMesh(itemType);
-    if (mesh) {
-      rp.rig.heldItemSocket.add(mesh);
-      rp.heldMesh = mesh;
+    if (itemType === 'none') {
+      rp.rig.clearHeldItem();
+    } else {
+      const mesh = this.createHeldPropMesh(itemType);
+      if (mesh) {
+        rp.rig.heldItemSocket.add(mesh);
+        rp.heldMesh = mesh;
+      }
     }
     rp.heldItemType = itemType;
   }

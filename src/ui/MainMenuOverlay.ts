@@ -1,6 +1,8 @@
 import { i18nStore, type GraphicsQuality } from '../i18n/translations';
 import { formatMatchTime } from '../systems/GameStateManager';
 import type { SoundEngine } from '../audio/SoundEngine';
+import { APP_VERSION, CHANGELOG_RELEASES } from '../config/version';
+import { GameIcons } from './GameIcons';
 
 export interface MainMenuCallbacks {
   onStartKondangan: () => void;
@@ -26,6 +28,7 @@ export class MainMenuOverlay {
   private modesEl: HTMLDivElement | null = null;
   private settingsEl: HTMLDivElement | null = null;
   private endingsEl: HTMLDivElement | null = null;
+  private changelogEl: HTMLDivElement | null = null;
   private visible = true;
   private startAfterHtp = false;
 
@@ -51,6 +54,7 @@ export class MainMenuOverlay {
     this.modesEl?.classList.remove('open');
     this.settingsEl?.classList.remove('open');
     this.endingsEl?.classList.remove('open');
+    this.changelogEl?.classList.remove('open');
   }
 
   public isVisible(): boolean {
@@ -70,11 +74,13 @@ export class MainMenuOverlay {
     this.modesEl?.remove();
     this.settingsEl?.remove();
     this.endingsEl?.remove();
+    this.changelogEl?.remove();
     this.menuEl = null;
     this.htpEl = null;
     this.modesEl = null;
     this.settingsEl = null;
     this.endingsEl = null;
+    this.changelogEl = null;
   }
 
   private mountContainers(): void {
@@ -102,6 +108,11 @@ export class MainMenuOverlay {
     endings.className = 'game-modal-overlay';
     document.body.appendChild(endings);
     this.endingsEl = endings;
+
+    const changelog = document.createElement('div');
+    changelog.className = 'game-modal-overlay';
+    document.body.appendChild(changelog);
+    this.changelogEl = changelog;
   }
 
   private render(): void {
@@ -124,14 +135,17 @@ export class MainMenuOverlay {
         </div>
 
         <div class="menu-corner-right">
+          <button type="button" class="tactile-btn icon-round-btn" data-act="fullscreen" title="Fullscreen">
+            ${document.fullscreenElement ? GameIcons.exitFullscreen : GameIcons.fullscreen}
+          </button>
           <button type="button" class="tactile-btn icon-round-btn" data-act="mute" title="Audio">
-            ${this.sound.isMuted() ? '🔇' : '🔊'}
+            ${this.sound.isMuted() ? GameIcons.soundOff : GameIcons.soundOn}
           </button>
           <button type="button" class="tactile-btn icon-round-btn" data-act="htp" title="${tr.howToPlayBtn}">
-            ❓
+            ${GameIcons.help}
           </button>
           <button type="button" class="tactile-btn icon-round-btn" data-act="settings" title="Settings">
-            ⚙️
+            ${GameIcons.settings}
           </button>
         </div>
       </div>
@@ -156,7 +170,24 @@ export class MainMenuOverlay {
           <button type="button" class="menu-record-chip clickable-chip" data-act="endings">${tr.endingsBadge(endingsCount)}</button>
         </div>
       </div>
+
+      <button type="button" class="menu-version-pill" data-act="changelog" title="${lang === 'id' ? 'Catatan Update' : 'Changelog'}">
+        <span class="menu-version-dot"></span>
+        <span>${APP_VERSION}</span>
+      </button>
     `;
+
+    this.menuEl.querySelector('[data-act="fullscreen"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.toggleFullscreen();
+    });
+
+    this.menuEl.querySelector('[data-act="changelog"]')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
+      this.openChangelogModal();
+    });
 
     this.menuEl.querySelector('[data-act="modes"]')?.addEventListener('click', () => {
       this.sound.unlock();
@@ -205,6 +236,74 @@ export class MainMenuOverlay {
     if (this.modesEl?.classList.contains('open')) this.renderModeSelector();
     if (this.settingsEl?.classList.contains('open')) this.renderSettingsModal();
     if (this.endingsEl?.classList.contains('open')) this.renderEndingsGallery();
+    if (this.changelogEl?.classList.contains('open')) this.renderChangelogModal();
+  }
+
+  private toggleFullscreen(): void {
+    try {
+      const doc = document as Document & {
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (document.fullscreenElement) {
+        if (typeof document.exitFullscreen === 'function') {
+          void document.exitFullscreen().catch(() => {});
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          doc.webkitExitFullscreen();
+        }
+      } else if (typeof el.requestFullscreen === 'function') {
+        void el.requestFullscreen().catch(() => {});
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        el.webkitRequestFullscreen();
+      }
+      setTimeout(() => this.render(), 120);
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  private openChangelogModal(): void {
+    this.renderChangelogModal();
+    this.changelogEl?.classList.add('open');
+  }
+
+  private renderChangelogModal(): void {
+    if (!this.changelogEl) return;
+    const lang = i18nStore.getLang();
+
+    this.changelogEl.innerHTML = `
+      <div class="game-modal-card game-panel changelog-modal-card">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${lang === 'id' ? 'Catatan Update' : 'Release Notes'}</h2>
+            <p class="modal-sub">Play It Cool: Misi Kondangan • ${APP_VERSION}</p>
+          </div>
+          <button type="button" class="tactile-btn modal-close-btn" data-act="close-changelog">✕</button>
+        </div>
+
+        ${CHANGELOG_RELEASES.map(
+          (rel) => `
+          <div class="changelog-release-box">
+            <div class="changelog-release-head">
+              <span class="changelog-ver-badge">${rel.version}</span>
+              <span class="changelog-date">${rel.date}</span>
+            </div>
+            <div class="changelog-release-title">${lang === 'id' ? rel.titleId : rel.titleEn}</div>
+            <ul class="changelog-list">
+              ${(lang === 'id' ? rel.itemsId : rel.itemsEn).map((item) => `<li>${item}</li>`).join('')}
+            </ul>
+          </div>
+        `,
+        ).join('')}
+      </div>
+    `;
+
+    this.changelogEl.querySelector('[data-act="close-changelog"]')?.addEventListener('click', () => {
+      this.sound.playUiClick();
+      this.changelogEl?.classList.remove('open');
+    });
   }
 
   private openEndingsGallery(): void {

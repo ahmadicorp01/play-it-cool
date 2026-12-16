@@ -39,11 +39,13 @@ export interface CharacterRig extends CharacterJoints {
     plate: THREE.Group;
   };
   setBodyVisible(visible: boolean): void;
+  clearHeldItem(): void;
 }
 
 export interface CharacterBuildOptions {
   variantIndex?: number;
   displayName?: string;
+  isKruKatering?: boolean;
 }
 
 const customGltfCache = new Map<string, GLTF>();
@@ -629,6 +631,27 @@ export function createCharacter(
       collar.rotation.set(0.2, side * 0.35, side * -0.25);
       torsoRaw.add(collar);
     }
+
+    // Crisp white catering apron for Kru Katering NPCs!
+    if (options.isKruKatering) {
+      const apronMat = createVinylMat(0xfdfbf6, 0.54, 0.02);
+      const strapMat = createVinylMat(0xe8dfd0, 0.58, 0.02);
+      const bib = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.28, 0.05, 2, 0.012), apronMat);
+      bib.position.set(0, 0.25, 0.22);
+      torsoRaw.add(bib);
+
+      const lowerApron = new THREE.Mesh(
+        new RoundedBoxGeometry(0.42, 0.3, 0.06, 2, 0.015),
+        apronMat,
+      );
+      lowerApron.position.set(0, -0.02, 0.215);
+      torsoRaw.add(lowerApron);
+
+      const waistBand = new THREE.Mesh(new THREE.TorusGeometry(0.245, 0.022, 6, 18), strapMat);
+      waistBand.rotation.x = Math.PI / 2;
+      waistBand.position.set(0, 0.11, 0.0);
+      torsoRaw.add(waistBand);
+    }
   }
   torso.add(batchStaticGroup(torsoRaw, { castShadow: true, receiveShadow: true }));
 
@@ -702,6 +725,14 @@ export function createCharacter(
     setBodyVisible(visible: boolean) {
       bodyPivot.visible = visible;
       contactShadow.visible = visible;
+      heldItemSocket.visible = visible;
+    },
+    clearHeldItem() {
+      for (let i = heldItemSocket.children.length - 1; i >= 0; i--) {
+        const child = heldItemSocket.children[i];
+        child.visible = false;
+        heldItemSocket.remove(child);
+      }
     },
   };
 }

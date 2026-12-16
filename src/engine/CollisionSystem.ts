@@ -231,6 +231,79 @@ export class CollisionSystem {
     return true;
   }
 
+  /**
+   * 2D segment-vs-AABB raycast against tall walls/partitions/pillars for TPS camera spring-arm.
+   * Returns the smallest hit fraction `t` in [0, 1], or 1.0 if unobstructed.
+   */
+  public raycastWalls(ox: number, oz: number, dx: number, dz: number): number {
+    let bestT = 1.0;
+
+    for (let i = 0; i < this.boxes.length; i++) {
+      const box = this.boxes[i];
+      // Low furniture (chairs, velvet ropes, parked motorcycles, tables/buffet/crates) stay below eye/camera height
+      if (
+        box.tag === 'chairs' ||
+        box.tag === 'vip_rope' ||
+        box.tag === 'motorcycle' ||
+        box.tag === 'crates'
+      ) {
+        continue;
+      }
+
+      const hitT = this.segmentIntersectFractionAABB(ox, oz, dx, dz, box);
+      if (hitT !== null && hitT < bestT) {
+        bestT = hitT;
+      }
+    }
+
+    return bestT;
+  }
+
+  private segmentIntersectFractionAABB(
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    box: ColliderBox,
+  ): number | null {
+    let tMin = 0;
+    let tMax = 1;
+
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < box.minX || ox > box.maxX) return null;
+    } else {
+      const invD = 1 / dx;
+      let t1 = (box.minX - ox) * invD;
+      let t2 = (box.maxX - ox) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return null;
+    }
+
+    if (Math.abs(dz) < 1e-8) {
+      if (oz < box.minZ || oz > box.maxZ) return null;
+    } else {
+      const invD = 1 / dz;
+      let t1 = (box.minZ - oz) * invD;
+      let t2 = (box.maxZ - oz) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return null;
+    }
+
+    return tMin >= 0 && tMin <= 1 ? tMin : null;
+  }
+
   private segmentIntersectsAABB(
     ox: number,
     oz: number,

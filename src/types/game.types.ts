@@ -189,6 +189,7 @@ export interface MapSpawnPoint {
   variantIndex?: number;
   initialAnimation?: AnimationState;
   seated?: boolean;
+  isKruKatering?: boolean;
   patrolWaypoints?: Vec3[];
 }
 

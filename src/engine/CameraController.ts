@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { RectBounds } from '../types/game.types';
+import type { CollisionSystem } from './CollisionSystem';
 
 export type CameraMode = 'fps' | 'tps';
 
@@ -53,6 +54,8 @@ export class CameraController {
   private punchTimeRemaining = 0;
   private punchDuration = 0.001;
   private bounds: RectBounds | null = null;
+  private collision: CollisionSystem | null = null;
+  private springArmFrac = 1.0;
   private initialized = false;
 
   constructor(camera: THREE.PerspectiveCamera, initialMode: CameraMode = 'fps') {
@@ -116,6 +119,10 @@ export class CameraController {
 
   public setWorldBounds(bounds: RectBounds): void {
     this.bounds = { ...bounds };
+  }
+
+  public setCollisionSystem(collision: CollisionSystem): void {
+    this.collision = collision;
   }
 
   public snapTo(targetPos: THREE.Vector3, yaw = Math.PI): void {
@@ -261,8 +268,36 @@ export class CameraController {
         camZ = THREE.MathUtils.clamp(camZ, this.bounds.minZ + 0.55, this.bounds.maxZ - 0.55);
       }
 
+      // Spring-Arm Raycast / AABB Wall Check from Budi's head toward desired TPS camera (+0.35m wall buffer!)
+      let targetFrac = 1.0;
+      if (this.collision) {
+        const rayDx = camX - ctx.targetPos.x;
+        const rayDz = camZ - ctx.targetPos.z;
+        const rayDist = Math.hypot(rayDx, rayDz);
+        if (rayDist > 0.1) {
+          const hitT = this.collision.raycastWalls(ctx.targetPos.x, ctx.targetPos.z, rayDx, rayDz);
+          if (hitT < 1.0) {
+            const safeDist = Math.max(0.5, hitT * rayDist - 0.35);
+            targetFrac = THREE.MathUtils.clamp(safeDist / rayDist, 0.18, 1.0);
+          }
+        }
+      }
+
+      // Snap inward quickly when hitting a wall; ease smoothly outward when clear
+      const armSpeed = targetFrac < this.springArmFrac ? 26 : 9;
+      this.springArmFrac = THREE.MathUtils.lerp(
+        this.springArmFrac,
+        targetFrac,
+        1 - Math.exp(-armSpeed * dt),
+      );
+
+      const headY = ctx.targetPos.y + this.eyeHeight + 0.15;
+      camX = THREE.MathUtils.lerp(ctx.targetPos.x, camX, this.springArmFrac);
+      camY = THREE.MathUtils.lerp(headY, camY, Math.max(0.45, this.springArmFrac));
+      camZ = THREE.MathUtils.lerp(ctx.targetPos.z, camZ, this.springArmFrac);
+
       this.desiredPos.set(camX, camY, camZ);
-      const posAlpha = 1 - Math.exp(-12 * dt);
+      const posAlpha = 1 - Math.exp(-(targetFrac < 0.99 ? 22 : 12) * dt);
       this.currentPos.lerp(this.desiredPos, posAlpha);
       this.camera.position.copy(this.currentPos);
 

@@ -20,11 +20,27 @@ export interface MissionObjectiveState {
   locked: boolean;
 }
 
+export type BonusSideQuestId =
+  | 'sogok_parkir'
+  | 'selfie_pelaminan'
+  | 'tupperware_pro'
+  | 'souvenir_vip';
+
+export interface BonusSideQuestState {
+  id: BonusSideQuestId;
+  title: string;
+  desc: string;
+  completed: boolean;
+}
+
 export interface MissionSnapshot {
   act: CampaignAct;
   actBadge: string;
   actTitle: string;
   objectives: MissionObjectiveState[];
+  sideQuests: BonusSideQuestState[];
+  sideQuestsCompletedCount: number;
+  sideHedgeShortcutUnlocked: boolean;
   allCoreComplete: boolean;
   canEscapeNow: boolean;
   lockdownActive: boolean;
@@ -67,6 +83,13 @@ export class MissionSystem {
   private plateEatRemaining = 0;
   private sirupShieldRemaining = 0;
 
+  // Optional Side Quests (Bonus 1-4)
+  private sideSogokParkir = false;
+  private sideSelfiePelaminan = false;
+  private sideTupperwarePro = false;
+  private sideSouvenirVip = false;
+  private cleanBuffetStations = new Set<'sate' | 'rendang'>();
+
   public reset(): void {
     this.act = 1;
     this.completedInfiltrate = false;
@@ -86,6 +109,12 @@ export class MissionSystem {
 
     this.plateEatRemaining = 0;
     this.sirupShieldRemaining = 0;
+
+    this.sideSogokParkir = false;
+    this.sideSelfiePelaminan = false;
+    this.sideTupperwarePro = false;
+    this.sideSouvenirVip = false;
+    this.cleanBuffetStations.clear();
   }
 
   /**
@@ -237,7 +266,64 @@ export class MissionSystem {
   }
 
   public canEscapeNow(): boolean {
+    if (this.act === 4 && this.completedZuppa && this.sideSogokParkir) {
+      return true; // Secret Side-Hedge Escape Shortcut unlocked by Sogok Kang Parkir!
+    }
     return this.act === 4 && this.completedZuppa && this.completedDistraction && !this.lockdownActive;
+  }
+
+  public isSideHedgeShortcutUnlocked(): boolean {
+    return this.sideSogokParkir;
+  }
+
+  public completeSideQuest(id: BonusSideQuestId): boolean {
+    if (id === 'sogok_parkir') {
+      if (this.sideSogokParkir) return false;
+      this.sideSogokParkir = true;
+      return true;
+    }
+    if (id === 'selfie_pelaminan') {
+      if (this.sideSelfiePelaminan) return false;
+      this.sideSelfiePelaminan = true;
+      return true;
+    }
+    if (id === 'tupperware_pro') {
+      if (this.sideTupperwarePro) return false;
+      this.sideTupperwarePro = true;
+      return true;
+    }
+    if (id === 'souvenir_vip') {
+      if (this.sideSouvenirVip) return false;
+      this.sideSouvenirVip = true;
+      return true;
+    }
+    return false;
+  }
+
+  public recordCleanBuffetStation(station: 'sate' | 'rendang', alerted: boolean): boolean {
+    if (alerted || this.sideTupperwarePro) return false;
+    this.cleanBuffetStations.add(station);
+    if (this.cleanBuffetStations.size >= 2) {
+      this.sideTupperwarePro = true;
+      return true;
+    }
+    return false;
+  }
+
+  public isSideQuestDone(id: BonusSideQuestId): boolean {
+    if (id === 'sogok_parkir') return this.sideSogokParkir;
+    if (id === 'selfie_pelaminan') return this.sideSelfiePelaminan;
+    if (id === 'tupperware_pro') return this.sideTupperwarePro;
+    return this.sideSouvenirVip;
+  }
+
+  public getCompletedSideQuestsCount(): number {
+    return (
+      (this.sideSogokParkir ? 1 : 0) +
+      (this.sideSelfiePelaminan ? 1 : 0) +
+      (this.sideTupperwarePro ? 1 : 0) +
+      (this.sideSouvenirVip ? 1 : 0)
+    );
   }
 
   public canTriggerViralExEnding(): boolean {
@@ -367,11 +453,50 @@ export class MissionSystem {
       ];
     }
 
+    const isId = i18nStore.getLang() === 'id';
+    const sideQuests: BonusSideQuestState[] = [
+      {
+        id: 'sogok_parkir',
+        title: isId ? 'Sogok Kang Parkir' : 'Bribe Parking Guy',
+        desc: isId
+          ? 'Bawakan Es Sirup ke Kang Parkir (buka jalan pintas semak!)'
+          : 'Bring Es Sirup to Kang Parkir (unlocks side-hedge shortcut!)',
+        completed: this.sideSogokParkir,
+      },
+      {
+        id: 'selfie_pelaminan',
+        title: isId ? 'Selfie Nekat di Pelaminan' : 'Bold Stage Selfie',
+        desc: isId
+          ? 'Emote Pose Foto depan Pelaminan (Batik / Jas WO)'
+          : 'Pose Foto emote in front of Pelaminan (Batik / WO Suit)',
+        completed: this.sideSelfiePelaminan,
+      },
+      {
+        id: 'tupperware_pro',
+        title: isId ? 'Tupperware Pro' : 'Tupperware Pro',
+        desc: isId
+          ? 'Bungkus/cicipi 2 meja prasmanan tanpa ketahuan'
+          : 'Pack/sample 2 buffet stations without alerting WO',
+        completed: this.sideTupperwarePro,
+      },
+      {
+        id: 'souvenir_vip',
+        title: isId ? 'Bawa Pulang Souvenir' : 'Grab VIP Souvenir',
+        desc: isId
+          ? 'Ambil Kotak Souvenir VIP dekat Resepsionis'
+          : 'Grab the shiny VIP Souvenir Box near Reception',
+        completed: this.sideSouvenirVip,
+      },
+    ];
+
     return {
       act: this.act,
       actBadge: actMeta.badge,
       actTitle: actMeta.title,
       objectives,
+      sideQuests,
+      sideQuestsCompletedCount: this.getCompletedSideQuestsCount(),
+      sideHedgeShortcutUnlocked: this.sideSogokParkir,
       allCoreComplete: this.areCoreObjectivesComplete(),
       canEscapeNow: this.canEscapeNow(),
       lockdownActive: this.lockdownActive,

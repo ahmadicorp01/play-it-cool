@@ -9,6 +9,7 @@ export interface ViewmodelUpdateState {
   elapsed: number;
   visible: boolean;
   heldItem: ItemType;
+  isItemHidden?: boolean;
   animState: AnimationState;
   isEating: boolean;
   moveSpeedNorm: number; // 0..1.5
@@ -196,22 +197,27 @@ export class FirstPersonViewmodel {
 
   public update(state: ViewmodelUpdateState): void {
     if (!state.visible) {
+      this.hideAllProps();
       this.root.visible = false;
+      this.leftHandPivot.visible = false;
+      this.rightHandPivot.visible = false;
       return;
     }
 
     const isPhone = state.animState === 'phone';
     const isFan = state.animState === 'fan';
+    const effectiveItem: ItemType = state.isItemHidden ? 'none' : state.heldItem;
     const hasHeldProp =
-      state.isEating ||
-      state.heldItem === 'food_plate' ||
-      state.heldItem === 'sirup_glass' ||
-      state.heldItem === 'zuppa_soup' ||
-      state.heldItem === 'kresek_loot';
+      !state.isItemHidden &&
+      (state.isEating ||
+        effectiveItem === 'food_plate' ||
+        effectiveItem === 'sirup_glass' ||
+        effectiveItem === 'zuppa_soup' ||
+        effectiveItem === 'kresek_loot');
 
-    // Strictly HIDE FPS hands completely when empty-handed (no stubby floating arms!).
-    // Only show hand/prop when carrying an item or using Phone / Fan emotes.
+    // Strictly HIDE FPS hands & all props completely when empty-handed or item is hidden in pocket!
     if (!hasHeldProp && !isPhone && !isFan) {
+      this.hideAllProps();
       this.root.visible = false;
       this.leftHandPivot.visible = false;
       this.rightHandPivot.visible = false;

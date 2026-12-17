@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.3.1-beta';
+export const APP_VERSION = 'v1.4.0-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,28 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Multiplayer Balancing, Anti-Camping & Fase Tutup Mata WO',
+    titleEn: 'Multiplayer Balancing, Anti-Camping & WO Blind Phases',
+    itemsId: [
+      'Isolasi HUD & Notifikasi ketat per peran: Staff WO tidak lagi melihat toast aksi Penyusup maupun daftar misi, hanya counter misteri Objektif Penyusup (X / 4).',
+      'Jejak bukti kini muncul 5 detik SETELAH misi selesai di samping stasiun (bukan langsung di bawah kaki Penyusup).',
+      'Fase Tutup Mata ala DBD untuk Staff WO: 6 detik awal ronde untuk Penyusup menyebar + 3 detik pusing gelap kabur saat tahanan berhasil meronta/diselamatkan.',
+      'Sistem Spawn Acak Jauh: 12 titik spawn tersebar di seluruh venue, otomatis memilih lokasi minimal 14m dari semua Staff WO.',
+      'Rebalance MERONTA! (~9,5 detik / ~28 tap) & kecepatan gendong WO naik ke 85%, ditambah Panah 3D Emas & kompas HUD menuju Pos Satpam.',
+      'Anti-Camping 1v1 & Grup: 4 dari 6 stasiun misi aktif (Sate, Rendang, Es Sirup/Bakso Timur, Tupperware, Souvenir VIP, Zuppa Emas), 2 pintu kabur berlawanan, sabotase 2 sisi (CD 35d), & tombol Lempar Piring [G] (umpan suara, CD 25d).',
+    ],
+    itemsEn: [
+      'Strict role-isolated HUD & notifications: Staff WO no longer sees Penyusup action toasts or task names — only a mystery counter (X / 4).',
+      'Delayed Evidence Clues: clues now spawn 5.0s AFTER task completion beside the station instead of directly under the player’s feet.',
+      'DBD-style Staff WO Blind Phases: 6.0s match-start headstart blackout + 3.0s dizzy blur blind & stun whenever a carried prisoner breaks free or is splashed.',
+      'Randomized Far Spawn System: 12 distributed venue spawn points filtered to >= 14m from every Staff WO.',
+      'Rebalanced MERONTA! struggle (~9.5s / ~28 taps) & 85% WO carry speed, plus a floating 3D golden directional arrow and top HUD compass toward Pos Satpam.',
+      'Anti-Camping 4-of-6 Objective Pool (Sate, Rendang, East Es Sirup/Bakso, Tupperware, VIP Souvenir, Golden Zuppa), 2 opposite escape exits, dual-side sabotage (35s CD), and Lempar Piring [G] noise lure (25s CD).',
+    ],
+  },
+  {
+    version: 'v1.3.1-beta',
     date: 'Desember 2026',
     titleId: 'Perbaikan Pathfinding Gendong WO & Jarum Congkel Gembok',
     titleEn: 'Carry-to-Jail Pathfinding & Lockpick Needle Fixes',

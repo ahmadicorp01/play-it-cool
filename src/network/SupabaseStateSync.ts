@@ -1,4 +1,4 @@
-import type { RealtimeChannel } from '@supabase/supabase-js';
+﻿import type { RealtimeChannel } from '@supabase/supabase-js';
 import type {
   AnimationState,
   EmoteType,
@@ -21,7 +21,10 @@ import { getSupabaseClient, isOnlineConfigured } from './supabaseClient';
 export type MpRolePreference = 'auto' | 'penyusup' | 'wo';
 export type MpRole = 'penyusup' | 'wo';
 export type MpMatchDurationMinutes = 3 | 4 | 5;
-export type MpTaskId = 'buffet' | 'tupperware' | 'sabotage' | 'zuppa';
+/** 6 objective stations (buffet=Sate Ayam, rendang, sirup=Es Sirup/Bakso, tupperware, souvenir, zuppa) + non-counting 'sabotage' */
+export type MpTaskId = 'buffet' | 'rendang' | 'sirup' | 'tupperware' | 'souvenir' | 'zuppa' | 'sabotage';
+export const MP_COUNTED_TASKS: readonly MpTaskId[] = ['buffet', 'rendang', 'sirup', 'tupperware', 'souvenir', 'zuppa'];
+export const MP_TASKS_REQUIRED = 4;
 export type MpWinReason =
   | 'penyusup_escaped'
   | 'wo_out_of_charges'
@@ -90,7 +93,7 @@ export interface CompactNpcSnapshotPacket {
   tm: number;
   /** 15 AI NPCs: [x, z, rotY, animCode, skinVariant] */
   np: Array<[number, number, number, number, number]>;
-  /** Shared tasks bitmask: 1=buffet, 2=tupperware, 4=sabotage, 8=zuppa */
+  /** Shared tasks bitmask: 1=buffet,2=tupperware,4=sabotage,8=zuppa,16=rendang,32=sirup,64=souvenir */
   ob: number;
   /** Remaining WO whistle charges (0..3) */
   wc: number;
@@ -201,6 +204,21 @@ export interface MpLockpickNoisePingPacket {
   z: number;
 }
 
+/** Ephemeral blind / fake-noise packets (Realtime Broadcast only, zero DB writes) */
+export interface MpBlindPacket {
+  type: 'START_BLIND' | 'WO_DROP_BLIND';
+  durationSec: number;
+  /** WO that should be blinded (WO_DROP_BLIND) */
+  woId?: string;
+}
+
+export interface MpFakeNoisePingPacket {
+  type: 'FAKE_NOISE_PING';
+  playerId: string;
+  x: number;
+  z: number;
+}
+
 export interface MpPlayerRoundStats {
   id: string;
   nickname: string;
@@ -293,6 +311,8 @@ export interface SupabaseSyncCallbacks {
   onEmoteAction?: (packet: MpEmoteBroadcastPacket) => void;
   onJailAction?: (packet: MpJailActionPacket) => void;
   onLockpickNoisePing?: (packet: MpLockpickNoisePingPacket) => void;
+  onBlind?: (packet: MpBlindPacket) => void;
+  onFakeNoisePing?: (packet: MpFakeNoisePingPacket) => void;
   onMatchEnd?: (packet: MpMatchEndPacket) => void;
   onReturnToLobby?: () => void;
 }
@@ -425,6 +445,9 @@ export function encodeObjectivesMask(obj: Record<MpTaskId, boolean>): number {
   if (obj.tupperware) mask |= 2;
   if (obj.sabotage) mask |= 4;
   if (obj.zuppa) mask |= 8;
+  if (obj.rendang) mask |= 16;
+  if (obj.sirup) mask |= 32;
+  if (obj.souvenir) mask |= 64;
   return mask;
 }
 
@@ -434,6 +457,9 @@ export function decodeObjectivesMask(mask: number): Record<MpTaskId, boolean> {
     tupperware: (mask & 2) !== 0,
     sabotage: (mask & 4) !== 0,
     zuppa: (mask & 8) !== 0,
+    rendang: (mask & 16) !== 0,
+    sirup: (mask & 32) !== 0,
+    souvenir: (mask & 64) !== 0,
   };
 }
 
@@ -747,6 +773,18 @@ export class SupabaseStateSync implements IStateSync {
       }
     });
 
+    channel.on('broadcast', { event: 'bl' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onBlind?.(payload as MpBlindPacket);
+      }
+    });
+
+    channel.on('broadcast', { event: 'fn' }, ({ payload }) => {
+      if (payload) {
+        this.callbacks.onFakeNoisePing?.(payload as MpFakeNoisePingPacket);
+      }
+    });
+
     channel.on('broadcast', { event: 'me' }, ({ payload }) => {
       if (payload) {
         this.callbacks.onMatchEnd?.(payload as MpMatchEndPacket);
@@ -1012,6 +1050,14 @@ export class SupabaseStateSync implements IStateSync {
   /** Broadcasts ONLY on missed Tusuk Sate skill-check — NEVER on silent key pickpocket! */
   public broadcastLockpickNoisePing(packet: MpLockpickNoisePingPacket): void {
     this.sendBroadcast('ln', packet);
+  }
+
+  public broadcastBlind(packet: MpBlindPacket): void {
+    this.sendBroadcast('bl', packet);
+  }
+
+  public broadcastFakeNoisePing(packet: MpFakeNoisePingPacket): void {
+    this.sendBroadcast('fn', packet);
   }
 
   public broadcastMatchEnd(packet: MpMatchEndPacket): void {
@@ -1385,3 +1431,4 @@ export function computeRoundComedyAwards(
 
   return awards;
 }
+

@@ -30,6 +30,14 @@ export const GameIcons = {
     <circle cx="12" cy="15.5" r="1.1" fill="#3B2314"/>
   </svg>`,
 
+  /** Noise Lure / Thrown Plate (Lempar Piring) */
+  noiseLure: `<svg ${BASE_ATTRS}>
+    <ellipse cx="9.5" cy="14" rx="6.3" ry="2.9" fill="#FFF8EB" stroke="#3B2314" stroke-width="2.2"/>
+    <ellipse cx="9.5" cy="13.4" rx="3.4" ry="1.3" fill="#FFD65A" stroke="#3B2314" stroke-width="1.6"/>
+    <path d="M17 6.2c1.6 1.3 2.4 3 2.4 4.8M19.6 3.6c2.7 2.1 4 4.8 4 7.4" stroke="#3B2314" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="m5 5 1.8 2.2M3.2 9.2l2.4.4" stroke="#FF7A6B" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>`,
+
   /** Pocket / Hide Loot Bag */
   pocket: `<svg ${BASE_ATTRS}>
     <path d="M6.5 8.5h11l1.2 10a2 2 0 0 1-2 2.2H7.3a2 2 0 0 1-2-2.2l1.2-10Z" fill="#FFD65A" stroke="#3B2314" stroke-width="2.2" stroke-linejoin="round"/>

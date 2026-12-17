@@ -20,6 +20,7 @@ export interface InputCallbacks {
   onToggleMimic?: () => void;
   onDetectiveScan?: () => void;
   onTogglePocket?: () => void;
+  onFakeNoise?: () => void;
   onQuickChat?: (msgIdx: number) => void;
 }
 
@@ -723,6 +724,9 @@ export class InputManager {
     } else if (e.code === 'KeyF') {
       e.preventDefault();
       this.callbacks.onTogglePocket?.();
+    } else if (e.code === 'KeyG') {
+      e.preventDefault();
+      this.callbacks.onFakeNoise?.();
     } else if (e.code === 'Digit1') {
       this.callbacks.onEmote('nod');
     } else if (e.code === 'Digit2') {

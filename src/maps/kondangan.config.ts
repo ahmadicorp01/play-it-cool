@@ -681,6 +681,17 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       collider: { halfWidth: 0.58, halfDepth: 1.08 },
       metadata: { station: 'Rendang Daging' },
     },
+    // ZONE 2 (East side): Es Sirup / Bakso station (6th objective, opposite corner from West buffet)
+    {
+      id: 'buffet_sirup_east_station',
+      type: 'buffet_table',
+      position: { x: 11.4, y: 0, z: -6.5 },
+      rotationY: -Math.PI / 2,
+      scale: 1.0,
+      interactable: true,
+      collider: { halfWidth: 0.58, halfDepth: 1.08 },
+      metadata: { station: 'Es Sirup / Bakso' },
+    },
   ],
   pickups: [
     // ZONE 2: Buffet Sate, Rendang, and Es Sirup
@@ -719,6 +730,15 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
       position: { x: -11.05, y: 0.89, z: -2.5 },
       scale: 0.54,
       zoneId: 'BUFFET_WEST',
+    },
+    {
+      id: 'pickup_sirup_east',
+      label: 'Es Sirup / Bakso Sisi Timur',
+      itemType: 'sirup_glass',
+      propType: 'sirup_glass',
+      position: { x: 11.05, y: 0.89, z: -6.1 },
+      scale: 0.54,
+      zoneId: 'MAIN_HALL',
     },
     // ZONE 3: Tupperware Emak Loot on Kitchen Counter + Name Tag Panitia inside WO Locker Corner
     {
@@ -1005,3 +1025,41 @@ export const KONDANGAN_MAP_CONFIG: MapConfig = {
     timeLimitSeconds: 240,
   },
 };
+
+// ============================================================================
+// PHASE 9: Distributed Penyusup spawn / respawn points (picked >= 14m from every Staff WO)
+// ============================================================================
+export interface MpSpawnPoint {
+  id: string;
+  area: string;
+  position: { x: number; y: number; z: number };
+}
+
+export const MP_PENYUSUP_SPAWN_POINTS: readonly MpSpawnPoint[] = [
+  { id: 'sp_parkiran_west', area: 'Parkiran', position: { x: -19.0, y: 0, z: 18.0 } },
+  { id: 'sp_parkiran_east', area: 'Parkiran', position: { x: 19.0, y: 0, z: 18.0 } },
+  { id: 'sp_aula_west', area: 'Aula West', position: { x: -7.6, y: 0, z: 3.0 } },
+  { id: 'sp_aula_east', area: 'Aula East', position: { x: 9.0, y: 0, z: -2.0 } },
+  { id: 'sp_behind_chairs_west', area: 'Behind Chairs', position: { x: -6.5, y: 0, z: -9.0 } },
+  { id: 'sp_behind_chairs_east', area: 'Behind Chairs', position: { x: 6.5, y: 0, z: -10.0 } },
+  { id: 'sp_buffet_corner', area: 'Buffet Corner', position: { x: -9.0, y: 0, z: -8.5 } },
+  { id: 'sp_kitchen_side_south', area: 'Kitchen Side', position: { x: -17.0, y: 0, z: 3.0 } },
+  { id: 'sp_kitchen_side_north', area: 'Kitchen Side', position: { x: -21.6, y: 0, z: -7.0 } },
+  { id: 'sp_pelaminan_west', area: 'Pelaminan Flank', position: { x: -8.0, y: 0, z: -15.5 } },
+  { id: 'sp_pelaminan_east', area: 'Pelaminan Flank', position: { x: 8.0, y: 0, z: -15.5 } },
+  { id: 'sp_vip_south', area: 'VIP Lounge', position: { x: 21.0, y: 0, z: 2.0 } },
+];
+
+/** Aisle / prop spots Penyusup can target with the "Lempar Piring" fake noise lure */
+export const MP_FAKE_NOISE_LURE_POINTS: readonly { x: number; z: number }[] = [
+  { x: -8.0, z: 4.0 },
+  { x: -8.0, z: -8.0 },
+  { x: 8.5, z: 0.0 },
+  { x: 8.5, z: -9.0 },
+  { x: 0.0, z: 6.0 },
+  { x: 0.0, z: -9.5 },
+  { x: -17.0, z: 2.0 },
+  { x: 18.0, z: 0.0 },
+  { x: -19.0, z: -9.0 },
+  { x: 4.0, z: 15.0 },
+];

@@ -56,6 +56,7 @@ import { WeddingEventDirector } from '../systems/WeddingEventDirector';
 import { MainMenuOverlay } from '../ui/MainMenuOverlay';
 import { PrologueOverlay } from '../ui/PrologueOverlay';
 import { GameIcons } from '../ui/GameIcons';
+import { BlindOverlay } from '../ui/BlindOverlay';
 import {
   MP_QUICK_CHAT_LINES,
   SupabaseStateSync,
@@ -160,6 +161,10 @@ export class KondanganGameScene {
   private mpHudEl: HTMLDivElement | null = null;
   private mpMimicBtnEl: HTMLButtonElement | null = null;
   private mpPocketBtnEl: HTMLButtonElement | null = null;
+  private mpFakeNoiseBtnEl: HTMLButtonElement | null = null;
+  private blindOverlay: BlindOverlay | null = null;
+  private mpSouvenirProgress = 0;
+  private readonly mpNeExitPos = new THREE.Vector3(24.0, 0, -16.5);
   private mpDetectiveBtnEl: HTMLButtonElement | null = null;
   private mpQuickChatShellEl: HTMLDivElement | null = null;
   private mpQuickChatMenuOpen = false;
@@ -628,6 +633,7 @@ export class KondanganGameScene {
       onToggleMimic: () => this.handleToggleMimic(),
       onDetectiveScan: () => this.handleWoDetectiveScan(),
       onTogglePocket: () => this.handleTogglePocketLoot(),
+      onFakeNoise: () => this.handleFakeNoiseLure(),
       onQuickChat: (idx) => this.handleQuickChat(idx),
     });
     this.input.setCameraModeLabel(this.cameraController.getMode());
@@ -715,6 +721,8 @@ export class KondanganGameScene {
       onEmoteAction: (pkt) => this.mpController.handleIncomingEmote(pkt),
       onJailAction: (pkt) => this.mpController.handleIncomingJailAction(pkt),
       onLockpickNoisePing: (pkt) => this.mpController.handleIncomingLockpickNoisePing(pkt),
+      onBlind: (pkt) => this.mpController.handleIncomingBlind(pkt),
+      onFakeNoisePing: (pkt) => this.mpController.handleIncomingFakeNoisePing(pkt),
       onMatchEnd: (pkt) => this.mpController.handleIncomingMatchEnd(pkt),
       onReturnToLobby: () => this.handleReturnToMpLobby(),
     });
@@ -942,6 +950,8 @@ export class KondanganGameScene {
     this.merontaOverlayEl?.remove();
     this.lockpickOverlayEl?.remove();
     this.woBeaconEl?.remove();
+    this.blindOverlay?.dispose();
+    this.blindOverlay = null;
     if (this.hudRoot && this.hudRoot.parentElement) {
       this.hudRoot.parentElement.removeChild(this.hudRoot);
     }
@@ -3726,6 +3736,18 @@ export class KondanganGameScene {
     });
     this.mpPocketBtnEl = mpPocketBtn;
 
+    const mpFakeNoiseBtn = document.createElement('button');
+    mpFakeNoiseBtn.type = 'button';
+    mpFakeNoiseBtn.className = 'tactile-btn mp-pocket-toggle-btn mp-fake-noise-btn';
+    mpFakeNoiseBtn.style.display = 'none';
+    mpFakeNoiseBtn.innerHTML = `${GameIcons.noiseLure}<span>Lempar Piring [G]</span>`;
+    mpFakeNoiseBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.handleFakeNoiseLure();
+    });
+    this.mpFakeNoiseBtnEl = mpFakeNoiseBtn;
+
     const mpDetectiveBtn = document.createElement('button');
     mpDetectiveBtn.type = 'button';
     mpDetectiveBtn.className = 'tactile-btn gold mp-detective-btn';
@@ -3771,7 +3793,7 @@ export class KondanganGameScene {
     });
     this.mpQuickChatShellEl = mpQuickChatShell;
 
-    mpLeftStack.append(mpMimicBtn, mpPocketBtn, mpDetectiveBtn, mpQuickChatShell);
+    mpLeftStack.append(mpMimicBtn, mpPocketBtn, mpFakeNoiseBtn, mpDetectiveBtn, mpQuickChatShell);
     hud.appendChild(mpLeftStack);
 
     const mpBanner = document.createElement('div');
@@ -3925,6 +3947,9 @@ export class KondanganGameScene {
     this.woBeaconEl = woBeacon;
     this.woBeaconArrowEl = woBeacon.querySelector('.wo-beacon-arrow') as HTMLSpanElement;
     this.woBeaconTextEl = woBeacon.querySelector('.wo-beacon-text') as HTMLSpanElement;
+
+    // DBD-style Staff WO blind overlay (6s headstart / 3s post-struggle dizzy)
+    this.blindOverlay = new BlindOverlay(document.body);
 
     document.body.appendChild(hud);
     this.hudRoot = hud;
@@ -4117,6 +4142,7 @@ export class KondanganGameScene {
     this.holdTargetPickup = null;
     this.holdProgress = 0;
     this.mpRescueProgress = 0;
+    this.mpSouvenirProgress = 0;
     this.mpPickpocketTargetId = null;
     this.mpPickpocketProgress = 0;
     this.mpHitStopTimer = 0;
@@ -4210,6 +4236,10 @@ export class KondanganGameScene {
       if (this.mpHudEl) this.mpHudEl.style.display = 'none';
       if (this.mpMimicBtnEl) this.mpMimicBtnEl.style.display = 'none';
       if (this.mpPocketBtnEl) this.mpPocketBtnEl.style.display = 'none';
+      if (this.mpFakeNoiseBtnEl) this.mpFakeNoiseBtnEl.style.display = 'none';
+      this.blindOverlay?.update(null, 0, 0);
+      this.vfx.updateCarryArrow(false, this.playerPos, this.playerPos, 0);
+      this.mpSouvenirProgress = 0;
       if (this.mpDetectiveBtnEl) this.mpDetectiveBtnEl.style.display = 'none';
       if (this.mpQuickChatShellEl) {
         this.mpQuickChatShellEl.style.display = 'none';
@@ -4265,6 +4295,11 @@ export class KondanganGameScene {
     this.mpController.togglePocketLoot();
   }
 
+  private handleFakeNoiseLure(): void {
+    if (!this.mpModeActive) return;
+    this.mpController.triggerFakeNoiseLure(this.playerPos);
+  }
+
   private handleQuickChat(msgIdx: number): void {
     if (!this.mpModeActive) return;
     this.mpController.triggerQuickChat(msgIdx);
@@ -4317,11 +4352,8 @@ export class KondanganGameScene {
       return;
     }
 
-    // 1. Escape via Gapura Janur when all 4 heist tasks are done!
-    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
-    const atGate =
-      gateZone?.markerPosition !== undefined && this.distanceTo(gateZone.markerPosition) <= 2.75;
-    if (atGate && this.mpController.areAllTasksCompleted()) {
+    // 1. Escape via Gapura Janur OR Pintu Darurat when 4/6 objectives are done!
+    if (this.isAtMpEscapeExit(2.75) && this.mpController.areAllTasksCompleted()) {
       this.mpController.reportLocalEscape();
       return;
     }
@@ -4360,6 +4392,15 @@ export class KondanganGameScene {
       } else if (t === 'food_plate' || t === 'sirup_glass') {
         this.showToast('🍽️ Tahan [E] / Interact (1.2d) untuk cicipi Prasmanan!');
       }
+      return;
+    }
+
+    // 4a. Kotak Souvenir VIP hold hint (Reception Desk South)
+    if (
+      !this.mpController.getObjectives().souvenir &&
+      this.playerPos.distanceTo(this.souvenirBoxPos) <= 2.15
+    ) {
+      this.showToast('🎁 Tahan [E] / Interact (2.0d) untuk ambil Kotak Souvenir VIP!');
       return;
     }
 
@@ -4449,7 +4490,8 @@ export class KondanganGameScene {
     const look = this.input.consumeLookDelta();
     this.lastLookDeltaYaw = look.deltaYaw;
     this.lastLookDeltaPitch = look.deltaPitch;
-    if (look.deltaYaw !== 0 || look.deltaPitch !== 0) {
+    const cameraLocked = this.mpController.isLocalCameraLocked();
+    if (!cameraLocked && (look.deltaYaw !== 0 || look.deltaPitch !== 0)) {
       this.cameraController.addLookDelta(look.deltaYaw, look.deltaPitch);
     }
 
@@ -4482,7 +4524,7 @@ export class KondanganGameScene {
 
     const isSeated = this.mpController.isLocalSeated();
     // JAILED players CAN walk around freely inside Pos Satpam cell! Only CARRIED / STUNNED / SEATED lock movement.
-    const canMove = !isCarried && !isStunned && !isSeated && !this.lockpickActive;
+    const canMove = !isCarried && !isStunned && !isSeated && !this.lockpickActive && !this.mpController.isLocalBlindLocked();
     const isMoving = canMove && mag > 0.08;
 
     const camYaw = this.cameraController.getYaw();
@@ -4503,7 +4545,7 @@ export class KondanganGameScene {
       // Hiding loot in pocket slows walk & caps sprint (risk/reward trade-off!)
       maxSpeed = move.sprint ? 3.55 : 3.1;
     }
-    maxSpeed *= this.mpController.getLocalSpeedMultiplier(); // 75% WO carry speed or 1.35x break-free boost!
+    maxSpeed *= this.mpController.getLocalSpeedMultiplier(); // 85% WO carry speed or 1.35x break-free boost!
 
     const targetVx = isMoving ? worldDirX * maxSpeed : 0;
     const targetVz = isMoving ? worldDirZ * maxSpeed : 0;
@@ -4588,10 +4630,9 @@ export class KondanganGameScene {
     // Update nearby interactables & pickups for Penyusup
     this.updateMultiplayerInteractContext(dt, move, role, isCaught, isStunned);
 
-    // Auto-escape check at Gapura Janur once all 4 tasks completed
+    // Auto-escape check: Gapura Janur OR Pintu Darurat Samping once any 4/6 objectives are done
     if (role === 'penyusup' && !isCaught && this.mpController.areAllTasksCompleted()) {
-      const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
-      if (gateZone?.markerPosition && this.distanceTo(gateZone.markerPosition) <= 2.0) {
+      if (this.isAtMpEscapeExit(2.0)) {
         this.mpController.reportLocalEscape();
       }
     }
@@ -4663,6 +4704,18 @@ export class KondanganGameScene {
         lookDeltaPitch: this.lastLookDeltaPitch,
       });
     }
+
+    // Update Staff WO DBD-style blind overlay (6s match start / 3s post-struggle dizzy)
+    const hudSnap = this.mpController.getHudSnapshot();
+    this.blindOverlay?.update(hudSnap.blindKind, hudSnap.blindRemaining, hudSnap.blindTotal);
+
+    // Update golden 3D floating directional carry arrow in front of carrying Staff WO
+    this.vfx.updateCarryArrow(
+      role === 'wo' && isCarrying,
+      this.playerPos,
+      this.mpController.getLocalCarryDropTarget(),
+      this.elapsed,
+    );
 
     // Update WO Directional Beacon Pill (golden Pos Satpam carry beacon OR flashing noise ping!)
     this.updateWoBeaconHud();
@@ -4820,11 +4873,7 @@ export class KondanganGameScene {
       this.mpController.getJailedTeammatesCount() > 0 &&
       Math.hypot(this.playerPos.x - gatePos.x, this.playerPos.z - gatePos.z) <= 2.8;
     const canUnlockWithKey = nearPosSatpamGate && this.mpController.getLocalHasStolenKey();
-    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
-    const nearEscape =
-      this.mpController.areAllTasksCompleted() &&
-      gateZone?.markerPosition !== undefined &&
-      this.distanceTo(gateZone.markerPosition) <= 2.75;
+    const nearEscape = this.mpController.areAllTasksCompleted() && this.isAtMpEscapeExit(2.75);
 
     // Stage 2: Tactile Hold 1.5s to Unlock Pos Satpam with Stolen Key (BUKA GEMBOK)!
     const standingStill = Math.hypot(move.moveX, move.moveZ) < 0.28;
@@ -4834,6 +4883,7 @@ export class KondanganGameScene {
       this.syncHoldRingUi(true, pct, '🔓 Membuka Gembok Pos Satpam...');
       if (this.mpRescueProgress >= 1.5) {
         this.mpRescueProgress = 0;
+    this.mpSouvenirProgress = 0;
         this.syncHoldRingUi(false, 0, '');
         this.mpController.triggerKeyJailbreakUnlock();
       }
@@ -4874,7 +4924,12 @@ export class KondanganGameScene {
 
         if (t === 'food_plate' || t === 'sirup_glass') {
           this.mpController.equipLocalHeldItem(t);
-          this.mpController.reportObjectiveCompleted('buffet', undefined, this.playerPos, this.playerRotY);
+          const objId = this.mpTaskForPickup(bestPickup.config.id, t);
+          if (objId) {
+            this.mpController.reportObjectiveCompleted(objId, undefined, this.playerPos, this.playerRotY);
+          } else if (t === 'sirup_glass') {
+            this.showToast('🍧 Es Sirup diambil! Dekati WO yang menggendong rekan untuk SIRAM!', 'good');
+          }
         } else if (t === 'kresek_loot') {
           bestPickup.collected = true;
           bestPickup.mesh.visible = false;
@@ -4893,6 +4948,24 @@ export class KondanganGameScene {
         this.holdTargetPickup = null;
         this.syncHoldRingUi(false, 0, '');
       }
+    }
+
+    // Souvenir Kotak VIP (Reception Desk South) — hold 2.0s
+    const nearSouvenir =
+      !bestPickup &&
+      !this.mpController.getObjectives().souvenir &&
+      this.playerPos.distanceTo(this.souvenirBoxPos) <= 2.15;
+    if (nearSouvenir && this.input.isInteractHeld() && standingStill) {
+      this.mpSouvenirProgress += dt;
+      this.syncHoldRingUi(true, Math.min(1, this.mpSouvenirProgress / 2.0), '🎁 Mengambil Souvenir VIP...');
+      if (this.mpSouvenirProgress >= 2.0) {
+        this.mpSouvenirProgress = 0;
+        this.syncHoldRingUi(false, 0, '');
+        this.mpController.reportObjectiveCompleted('souvenir', undefined, this.playerPos, this.playerRotY);
+      }
+    } else if (this.mpSouvenirProgress > 0) {
+      this.mpSouvenirProgress = Math.max(0, this.mpSouvenirProgress - dt * 1.5);
+      if (this.mpSouvenirProgress === 0) this.syncHoldRingUi(false, 0, '');
     }
 
     const nearChair =
@@ -4921,6 +4994,8 @@ export class KondanganGameScene {
       this.input.setInteractContext('GANTI BAJU', false);
     } else if (bestPickup) {
       this.input.setInteractContext('AMBIL', true);
+    } else if (nearSouvenir) {
+      this.input.setInteractContext('AMBIL', true);
     } else if (bestInter?.kind === 'fuse_box') {
       this.input.setInteractContext(
         this.mpController.canSabotageFuse() ? 'SABOTASE' : 'COOLDOWN',
@@ -4940,6 +5015,25 @@ export class KondanganGameScene {
     }
   }
 
+  /** Maps a buffet pickup id to its 6-station objective id (null = decorative loot, e.g. splash ammo). */
+  private mpTaskForPickup(
+    pickupId: string,
+    itemType: string,
+  ): 'buffet' | 'rendang' | 'sirup' | null {
+    if (pickupId === 'pickup_plate_sate') return 'buffet';
+    if (pickupId === 'pickup_plate_rendang') return 'rendang';
+    if (pickupId === 'pickup_sirup_east') return 'sirup';
+    void itemType;
+    return null;
+  }
+
+  /** True when standing at Gapura Janur (South) OR Pintu Darurat Samping (North-East). */
+  private isAtMpEscapeExit(radius: number): boolean {
+    const gateZone = this.mapConfig.zones.find((z) => z.kind === 'entrance_gate');
+    if (gateZone?.markerPosition && this.distanceTo(gateZone.markerPosition) <= radius) return true;
+    return this.playerPos.distanceTo(this.mpNeExitPos) <= radius;
+  }
+
   private updateMultiplayerHud(): void {
     const snap = this.mpController.getHudSnapshot();
     const timeStr = formatMatchTime(Math.ceil(snap.timeRemaining));
@@ -4947,10 +5041,14 @@ export class KondanganGameScene {
       (snap.objectives.buffet ? 1 : 0) +
       (snap.objectives.tupperware ? 2 : 0) +
       (snap.objectives.sabotage ? 4 : 0) +
-      (snap.objectives.zuppa ? 8 : 0);
+      (snap.objectives.zuppa ? 8 : 0) +
+      (snap.objectives.rendang ? 16 : 0) +
+      (snap.objectives.sirup ? 32 : 0) +
+      (snap.objectives.souvenir ? 64 : 0);
 
     const detCd = Math.ceil(snap.detectiveCooldown);
-    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isSeated}|${snap.carriedLoot}|${snap.isLootPocketed}|${detCd}|${snap.prisonerStatus}|${snap.timesJailed}|${snap.isCarryingPrisoner}|${snap.hasStolenKey}|${snap.isBuronan}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
+    const lureCd = Math.ceil(snap.fakeNoiseCooldown);
+    const renderKey = `${snap.role}|${timeStr}|${obMask}|${snap.completedCount}|${snap.whistleCharges}|${snap.isMimicMode}|${snap.isSeated}|${snap.carriedLoot}|${snap.isLootPocketed}|${detCd}|${lureCd}|${snap.prisonerStatus}|${snap.timesJailed}|${snap.isCarryingPrisoner}|${snap.hasStolenKey}|${snap.isBuronan}|${snap.isStunned}|${Math.ceil(snap.stunRemaining)}|${snap.jailedCount}|${snap.alivePenyusupCount}|${snap.mcEvent ?? ''}|${snap.woDangerIntensity > 0.1 ? 1 : 0}`;
     if (renderKey === this.mpLastHudRenderKey) return;
     this.mpLastHudRenderKey = renderKey;
 
@@ -4961,9 +5059,11 @@ export class KondanganGameScene {
       ).join(' ');
 
       const taskChips = [
-        { done: snap.objectives.buffet, label: '🍢 Prasmanan' },
+        { done: snap.objectives.buffet, label: '🍢 Sate Ayam' },
+        { done: snap.objectives.rendang, label: '🍛 Rendang' },
+        { done: snap.objectives.sirup, label: '🍧 Es Sirup/Bakso' },
         { done: snap.objectives.tupperware, label: '🥡 Tupperware' },
-        { done: snap.objectives.sabotage, label: '⚡ Sabotase' },
+        { done: snap.objectives.souvenir, label: '🎁 Souvenir VIP' },
         { done: snap.objectives.zuppa, label: '🍲 Zuppa Emas' },
       ]
         .map(
@@ -5002,13 +5102,17 @@ export class KondanganGameScene {
             <span>Nyawa Salah Tangkap:</span>
             <span class="mp-whistle-hearts">${chargesHtml} (${snap.whistleCharges}/3)</span>
           </div>
+          <div class="mp-hud-wo-bar">
+            <span>Objektif Penyusup:</span>
+            <span class="mp-whistle-hearts">${snap.completedCount} / ${snap.requiredCount}</span>
+          </div>
         `
             : `
           <div class="mp-hud-tasks-row">
             ${
               snap.allTasksDone
-                ? `<span class="mp-task-chip escape-now">🚪 SEMUA MISI SELESAI — KABUR LEWAT GAPURA JANUR!</span>`
-                : taskChips
+                ? `<span class="mp-task-chip escape-now">🚪 ${snap.requiredCount}/6 SELESAI — KABUR: GAPURA JANUR (S) / PINTU DARURAT (TL)!</span>`
+                : `<span class="mp-task-chip">Misi: ${snap.completedCount}/${snap.requiredCount} (pilih ${snap.requiredCount} dari 6)</span>${taskChips}`
             }
           </div>
         `
@@ -5025,6 +5129,20 @@ export class KondanganGameScene {
         this.mpMimicBtnEl.innerHTML = snap.isMimicMode
           ? `${GameIcons.disguise}<span>Jalan Santai: ON [C]</span>`
           : `${GameIcons.disguise}<span>Jalan Santai [C]</span>`;
+      }
+    }
+
+    if (this.mpFakeNoiseBtnEl) {
+      const showLure = snap.role === 'penyusup' && !snap.isCaught;
+      this.mpFakeNoiseBtnEl.style.display = showLure ? 'inline-flex' : 'none';
+      if (showLure) {
+        const lureCd = Math.ceil(snap.fakeNoiseCooldown);
+        this.mpFakeNoiseBtnEl.disabled = lureCd > 0;
+        this.mpFakeNoiseBtnEl.classList.toggle('on-cd', lureCd > 0);
+        this.mpFakeNoiseBtnEl.innerHTML =
+          lureCd > 0
+            ? `${GameIcons.noiseLure}<span>Lempar Piring (${lureCd}d)</span>`
+            : `${GameIcons.noiseLure}<span>Lempar Piring [G]</span>`;
       }
     }
 
@@ -5084,6 +5202,8 @@ export class KondanganGameScene {
   private resetCarryAndJailUiState(): void {
     this.syncMerontaOverlay(false, 0);
     this.closeLockpickMiniGame();
+    this.blindOverlay?.update(null, 0, 0);
+    this.vfx.updateCarryArrow(false, this.playerPos, this.playerPos, 0);
     if (this.woBeaconEl) {
       this.woBeaconEl.classList.remove('open', 'tone-noise');
     }
@@ -5346,9 +5466,23 @@ export class KondanganGameScene {
       while (rel > Math.PI) rel -= Math.PI * 2;
       while (rel < -Math.PI) rel += Math.PI * 2;
       this.woBeaconArrowEl.style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
-      this.woBeaconTextEl.textContent = `Antar ke POS SATPAM (${dist}m)`;
+      this.woBeaconTextEl.textContent = `🔒 ANTAR KE POS SATPAM • ${dist}m`;
       this.woBeaconEl.classList.remove('tone-noise');
       this.woBeaconEl.classList.add('open');
+    } else if (snap.woFakeNoiseActive) {
+      const fakeTarget = this.mpController.getWoFakeNoiseTarget();
+      if (fakeTarget) {
+        const dx = fakeTarget.x - this.playerPos.x;
+        const dz = fakeTarget.z - this.playerPos.z;
+        const dist = Math.round(Math.hypot(dx, dz));
+        const ang = Math.atan2(dx, dz);
+        let rel = this.cameraController.getYaw() - ang;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        this.woBeaconArrowEl.style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
+        this.woBeaconTextEl.textContent = `🔊 Suara Piring Pecah! • ${dist}m`;
+        this.woBeaconEl.classList.add('open', 'tone-noise');
+      }
     } else if (snap.woNoisePingActive) {
       const dx = target.x - this.playerPos.x;
       const dz = target.z - this.playerPos.z;

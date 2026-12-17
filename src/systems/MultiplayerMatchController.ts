@@ -26,9 +26,14 @@ import type { VFXManager } from '../graphics/VFXManager';
 import type { SoundEngine } from '../audio/SoundEngine';
 import type { McChaosEventId } from './WeddingEventDirector';
 import { applyDisguiseToRig, type DisguiseId } from './DisguiseSystem';
+import { MP_PENYUSUP_SPAWN_POINTS, MP_FAKE_NOISE_LURE_POINTS } from '../maps/kondangan.config';
 import {
   computeRoundComedyAwards,
+  MP_COUNTED_TASKS,
+  MP_TASKS_REQUIRED,
   MP_QUICK_CHAT_LINES,
+  type MpBlindPacket,
+  type MpFakeNoisePingPacket,
   type DecodedNpcSnapshot,
   type MpChaosEventPacket,
   type MpDetectiveScanPacket,
@@ -169,6 +174,17 @@ export interface MpHudSnapshot {
   isBlackoutActive: boolean;
   isDiscoActive: boolean;
   isOfflinePractice: boolean;
+  /** Completed objectives among the 6 stations (Staff WO sees ONLY this number) */
+  completedCount: number;
+  requiredCount: number;
+  /** Staff WO blind overlay state */
+  blindKind: 'start' | 'drop' | null;
+  blindRemaining: number;
+  blindTotal: number;
+  /** Penyusup fake-noise lure */
+  fakeNoiseCooldown: number;
+  /** Staff WO fake-noise alert (Suara Piring Pecah!) */
+  woFakeNoiseActive: boolean;
 }
 
 export interface MpControllerCallbacks {
@@ -235,14 +251,22 @@ const LAUGH_WO_BUBBLES: readonly string[] = [
   'HAHA MALU-MALUIN AJA!',
 ];
 
-const PENYUSUP_SPAWNS: Vec3[] = [
-  { x: -1.8, y: 0, z: 6.2 },
-  { x: 1.8, y: 0, z: -8.5 },
-  { x: -8.6, y: 0, z: -3.0 },
-  { x: 8.6, y: 0, z: -2.0 },
-  { x: -1.6, y: 0, z: -12.0 },
-  { x: 2.2, y: 0, z: 15.2 },
-];
+/** Minimum distance (m) a Penyusup spawn must keep from every Staff WO */
+const MIN_FAR_SPAWN_DIST = 14.0;
+/** Staff WO head-start blind at match start (s) */
+export const MP_START_BLIND_SECONDS = 6.0;
+/** Staff WO dizzy blind after a prisoner breaks free (s) */
+export const MP_DROP_BLIND_SECONDS = 3.0;
+
+/** World positions of the 6 objective stations (clues spawn beside these, never under the player's feet) */
+const STATION_POS: Record<string, { x: number; z: number }> = {
+  buffet: { x: -10.2, z: 0.7 },
+  rendang: { x: -10.2, z: -4.1 },
+  sirup: { x: 10.4, z: -6.1 },
+  tupperware: { x: -23.4, z: -4.5 },
+  souvenir: { x: 2.0, z: 11.0 },
+  zuppa: { x: 21.0, z: -10.8 },
+};
 
 const WO_SPAWNS: Vec3[] = [
   { x: 0, y: 0, z: 12.2 },
@@ -297,11 +321,14 @@ function createEvidenceClueVisual(
   group.position.set(x, 0, z);
 
   // 1. Task-specific floor mess / clue prop!
-  if (taskId === 'buffet') {
-    // Spilled satay peanut sauce puddle + messy dropped paper plates & skewers
+  if (taskId === 'buffet' || taskId === 'rendang') {
+    // Spilled satay/rendang sauce puddle + messy dropped paper plates
     const puddle = new THREE.Mesh(
       new THREE.CircleGeometry(0.46, 14),
-      new THREE.MeshStandardMaterial({ color: 0x6e3a16, roughness: 0.35 }),
+      new THREE.MeshStandardMaterial({
+        color: taskId === 'rendang' ? 0x4f240e : 0x6e3a16,
+        roughness: 0.35,
+      }),
     );
     puddle.rotation.x = -Math.PI / 2;
     puddle.position.y = 0.018;
@@ -314,6 +341,40 @@ function createEvidenceClueVisual(
       plate.rotation.z = i === 0 ? 0.12 : -0.18;
       group.add(plate);
     }
+  } else if (taskId === 'sirup') {
+    // Spilled pink cocopandan syrup puddle + tipped plastic cup
+    const puddle = new THREE.Mesh(
+      new THREE.CircleGeometry(0.44, 14),
+      new THREE.MeshStandardMaterial({ color: 0xe64878, roughness: 0.22 }),
+    );
+    puddle.rotation.x = -Math.PI / 2;
+    puddle.position.y = 0.018;
+    group.add(puddle);
+
+    const cup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.06, 0.18, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffe4ec, roughness: 0.3 }),
+    );
+    cup.rotation.z = Math.PI / 2.2;
+    cup.position.set(0.2, 0.07, 0.12);
+    group.add(cup);
+  } else if (taskId === 'souvenir') {
+    // Dropped golden ribbon & torn souvenir wrapping
+    const wrap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.04, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0xf0c24b, roughness: 0.45 }),
+    );
+    wrap.position.set(0.08, 0.025, 0.05);
+    wrap.rotation.y = 0.6;
+    group.add(wrap);
+
+    const ribbon = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.02, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0xd93848, roughness: 0.4 }),
+    );
+    ribbon.position.set(-0.1, 0.02, -0.08);
+    ribbon.rotation.y = -0.5;
+    group.add(ribbon);
   } else if (taskId === 'tupperware') {
     // Dropped neon-green Tupperware lid + spilled rendang crumbs
     const lid = new THREE.Mesh(
@@ -415,11 +476,17 @@ function createEvidenceClueVisual(
   const badgeLabel =
     taskId === 'buffet'
       ? '🔍 SISA SATE'
-      : taskId === 'tupperware'
-        ? '🔍 TUTUP TUPPERWARE'
-        : taskId === 'sabotage'
-          ? '🔍 KABEL KORSLET'
-          : '🔍 TUMPAHAN ZUPPA';
+      : taskId === 'rendang'
+        ? '🔍 SISA RENDANG'
+        : taskId === 'sirup'
+          ? '🔍 TUMPAHAN SIRUP'
+          : taskId === 'souvenir'
+            ? '🔍 PITA SOUVENIR'
+            : taskId === 'tupperware'
+              ? '🔍 TUTUP TUPPERWARE'
+              : taskId === 'sabotage'
+                ? '🔍 KABEL KORSLET'
+                : '🔍 TUMPAHAN ZUPPA';
   const badgeSprite = createWarningBadgeSprite(badgeLabel, 'rgba(12, 46, 68, 0.92)', '#56f0ff');
   badgeSprite.position.set(0, 1.35, 0);
   badgeSprite.scale.set(1.38, 0.5, 1);
@@ -538,7 +605,7 @@ function createWoDangerSprite(): THREE.Sprite {
 }
 
 interface MpObjectiveBeacon {
-  key: MpTaskId | 'escape';
+  key: MpTaskId | 'escape' | 'escape2';
   group: THREE.Group;
   diamond: THREE.Mesh;
   ring: THREE.Mesh;
@@ -547,18 +614,21 @@ interface MpObjectiveBeacon {
 
 function buildObjectiveBeacons(): MpObjectiveBeacon[] {
   const specs: Array<{
-    key: MpTaskId | 'escape';
+    key: MpTaskId | 'escape' | 'escape2';
     x: number;
     z: number;
     label: string;
     colorHex: number;
     bgHex: string;
   }> = [
-    { key: 'buffet', x: -10.8, z: -1.8, label: '⭐ PRASMANAN', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'buffet', x: -10.8, z: 0.7, label: '⭐ SATE AYAM', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'rendang', x: -10.8, z: -4.1, label: '⭐ RENDANG', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'sirup', x: 11.3, z: -6.1, label: '⭐ ES SIRUP / BAKSO', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
     { key: 'tupperware', x: -24.2, z: -4.5, label: '⭐ TUPPERWARE', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
-    { key: 'sabotage', x: -13.5, z: -1.8, label: '⭐ SABOTASE', colorHex: 0xffb732, bgHex: 'rgba(61, 33, 16, 0.88)' },
+    { key: 'souvenir', x: 2.5, z: 11.4, label: '⭐ SOUVENIR VIP', colorHex: 0xffd24c, bgHex: 'rgba(61, 33, 16, 0.88)' },
     { key: 'zuppa', x: 21.8, z: -11.5, label: '⭐ ZUPPA EMAS', colorHex: 0xffdf4d, bgHex: 'rgba(122, 24, 38, 0.92)' },
-    { key: 'escape', x: 0, z: 12.8, label: '🚪 EXIT JANUR!', colorHex: 0x4be383, bgHex: 'rgba(20, 96, 52, 0.92)' },
+    { key: 'escape', x: 0, z: 12.8, label: '🚪 GAPURA JANUR!', colorHex: 0x4be383, bgHex: 'rgba(20, 96, 52, 0.92)' },
+    { key: 'escape2', x: 24.0, z: -16.5, label: '🚪 PINTU DARURAT!', colorHex: 0x4be383, bgHex: 'rgba(20, 96, 52, 0.92)' },
   ];
 
   return specs.map((sp) => {
@@ -660,6 +730,24 @@ export class MultiplayerMatchController {
   private fuseSabotageCooldown = 0;
   private organSabotageCooldown = 0;
   private localStunTimer = 0;
+  // DBD-style Staff WO blind phases (6s match-start headstart / 3s post-struggle dizzy)
+  private blindTimer = 0;
+  private blindTotal = 0;
+  private blindKind: 'start' | 'drop' | null = null;
+  // Penyusup "Lempar Piring" noise lure (25s cooldown) + WO-side alert
+  private fakeNoiseCooldown = 0;
+  private woFakeNoiseTimer = 0;
+  private woFakeNoisePos: { x: number; z: number } | null = null;
+  // Evidence clues are scheduled 5s AFTER a task completes (never under the player's feet)
+  private readonly pendingClues: Array<{
+    delay: number;
+    taskId: MpTaskId;
+    playerId: string;
+    x: number;
+    z: number;
+    dirX: number;
+    dirZ: number;
+  }> = [];
   private localWhistleCooldown = 0;
   private localRig: CharacterRig | null = null;
   private localAnimator: CharacterAnimator | null = null;
@@ -674,6 +762,9 @@ export class MultiplayerMatchController {
     tupperware: false,
     sabotage: false,
     zuppa: false,
+    rendang: false,
+    sirup: false,
+    souvenir: false,
   };
   private whistleCharges = 3;
   private readonly maxWhistleCharges = 3;
@@ -714,6 +805,8 @@ export class MultiplayerMatchController {
     loseSightTimer: number;
     stunTimer: number;
     investigateJailTimer: number;
+    lureTarget: { x: number; z: number } | null;
+    lureTimer: number;
   }> = [];
 
   constructor(
@@ -775,6 +868,13 @@ export class MultiplayerMatchController {
       isBlackoutActive: false,
       isDiscoActive: false,
       isOfflinePractice: false,
+      completedCount: 0,
+      requiredCount: MP_TASKS_REQUIRED,
+      blindKind: null,
+      blindRemaining: 0,
+      blindTotal: 0,
+      fakeNoiseCooldown: 0,
+      woFakeNoiseActive: false,
     };
   }
 
@@ -832,7 +932,7 @@ export class MultiplayerMatchController {
 
   public getLocalSpeedMultiplier(): number {
     if (this.localRole === 'wo' && this.localCarryingTargetId !== null) {
-      return 0.75; // 75% WO movement speed while carrying a prisoner!
+      return 0.85; // 85% WO movement speed while carrying a prisoner!
     }
     if (this.localSpeedBoostTimer > 0.05) {
       return 1.35; // 2.0s speed boost after breaking free or escaping Pos Satpam!
@@ -873,7 +973,8 @@ export class MultiplayerMatchController {
    */
   public tapLocalStruggle(): boolean {
     if (!this.active || this.matchEnded || this.localPrisonerStatus !== 'CARRIED') return false;
-    this.localStrugglePct = Math.min(100, this.localStrugglePct + 7.5);
+    // ~28 fast taps (~3.6% each) => ~9.5s of mashing to break free
+    this.localStrugglePct = Math.min(100, this.localStrugglePct + 3.6);
     this.sound.playWiggleTick(this.localStrugglePct / 100);
     this.callbacks.onCameraShake(0.05, 0.09);
 
@@ -888,6 +989,7 @@ export class MultiplayerMatchController {
       this.applyJailAction(pkt);
       if (!this.offlinePractice) {
         this.sync.broadcastJailAction(pkt);
+        this.sync.broadcastBlind({ type: 'WO_DROP_BLIND', durationSec: MP_DROP_BLIND_SECONDS, woId });
       }
     }
     return true;
@@ -936,6 +1038,11 @@ export class MultiplayerMatchController {
     this.applyJailAction(pkt);
     if (!this.offlinePractice) {
       this.sync.broadcastJailAction(pkt);
+      this.sync.broadcastBlind({
+        type: 'WO_DROP_BLIND',
+        durationSec: MP_DROP_BLIND_SECONDS,
+        woId: targetWo.id,
+      });
     }
     return true;
   }
@@ -1173,6 +1280,128 @@ export class MultiplayerMatchController {
 
   public isLocalStunned(): boolean {
     return this.localStunTimer > 0.05;
+  }
+
+  // ---- Staff WO blind phases (DBD-style) ----
+  private startBlind(kind: 'start' | 'drop', seconds: number): void {
+    if (this.localRole !== 'wo') return;
+    // Idempotent: never shorten an ongoing blind, never stack beyond the requested duration
+    if (this.blindTimer >= seconds - 0.05 && this.blindKind === kind) return;
+    this.blindKind = kind;
+    this.blindTimer = Math.max(this.blindTimer, seconds);
+    this.blindTotal = Math.max(this.blindTimer, seconds);
+  }
+
+  /** True while the local Staff WO is blinded (movement + camera locked at match start, movement locked after a drop). */
+  public isLocalBlindLocked(): boolean {
+    return this.localRole === 'wo' && this.blindTimer > 0.02;
+  }
+
+  /** Camera is only frozen during the match-start headstart blind. */
+  public isLocalCameraLocked(): boolean {
+    return this.localRole === 'wo' && this.blindKind === 'start' && this.blindTimer > 0.02;
+  }
+
+  /** Remaining seconds of the match-start headstart (host-side practice bots also respect it). */
+  public isHeadstartActive(): boolean {
+    return this.elapsedSeconds < MP_START_BLIND_SECONDS;
+  }
+
+  public handleIncomingBlind(pkt: MpBlindPacket): void {
+    if (!this.active || this.matchEnded || this.localRole !== 'wo') return;
+    if (pkt.type === 'START_BLIND') {
+      // Late joiners / clock skew: only apply during the very start of the round
+      if (this.elapsedSeconds <= MP_START_BLIND_SECONDS) {
+        const remaining = Math.max(0, pkt.durationSec - this.elapsedSeconds);
+        if (remaining > this.blindTimer) this.startBlind('start', remaining);
+      }
+    } else if (pkt.type === 'WO_DROP_BLIND') {
+      if (!pkt.woId || pkt.woId === this.sync.getLocalPlayerId()) {
+        this.startBlind('drop', pkt.durationSec || MP_DROP_BLIND_SECONDS);
+      }
+    }
+  }
+
+  /**
+   * Penyusup "🔊 Lempar Piring / Umpan Suara" (G, 25s CD): throws a fake noise ping at a nearby opposite aisle/prop.
+   */
+  public triggerFakeNoiseLure(localPos: THREE.Vector3): boolean {
+    if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) return false;
+    if (this.fakeNoiseCooldown > 0.05) {
+      this.sound.playUiClick();
+      this.callbacks.onToast(`⏳ Lempar Piring cooldown ${Math.ceil(this.fakeNoiseCooldown)}d lagi!`);
+      return false;
+    }
+    // Choose a lure point 6..16m away, preferring the one pointing most away from the nearest WO
+    const wos = this.collectWoPositions();
+    let best: { x: number; z: number } | null = null;
+    let bestScore = -Infinity;
+    for (const p of MP_FAKE_NOISE_LURE_POINTS) {
+      const d = Math.hypot(p.x - localPos.x, p.z - localPos.z);
+      if (d < 6 || d > 16) continue;
+      let nearestWo = Infinity;
+      for (const w of wos) nearestWo = Math.min(nearestWo, Math.hypot(p.x - w.x, p.z - w.z));
+      const score = (Number.isFinite(nearestWo) ? -nearestWo : 0) * 0.3 + Math.random() * 6 + d * 0.2;
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    if (!best) {
+      const a = Math.random() * Math.PI * 2;
+      best = { x: localPos.x + Math.cos(a) * 9, z: localPos.z + Math.sin(a) * 9 };
+    }
+    const safe = this.collision.resolveCircle(best.x, best.z, 0.38, this.colScratch);
+    this.fakeNoiseCooldown = 25.0;
+    this.sound.playLockpickClang();
+    this.callbacks.onToast('🔊 Piring dilempar! Staff WO bakal ngecek ke sana — kabur ke arah lain!', 'good');
+    const pkt: MpFakeNoisePingPacket = {
+      type: 'FAKE_NOISE_PING',
+      playerId: this.sync.getLocalPlayerId(),
+      x: Math.round(safe.x * 100) / 100,
+      z: Math.round(safe.z * 100) / 100,
+    };
+    if (!this.offlinePractice) {
+      this.sync.broadcastFakeNoisePing(pkt);
+    } else {
+      this.handleIncomingFakeNoisePing(pkt, true);
+    }
+    return true;
+  }
+
+  public handleIncomingFakeNoisePing(pkt: MpFakeNoisePingPacket, force = false): void {
+    if (!this.active || this.matchEnded) return;
+    if (this.localRole !== 'wo' && !force) return;
+    if (this.localRole === 'wo') {
+      this.woFakeNoiseTimer = 5.0;
+      this.woFakeNoisePos = { x: pkt.x, z: pkt.z };
+      this.sound.playLockpickClang();
+      this.emotes.spawnBubble('🔊 Suara Piring Pecah!', 'alert', new THREE.Vector3(pkt.x, 0, pkt.z), 3.0);
+      this.callbacks.onToast('🔊 Suara Piring Pecah! Cek arah sana!', 'twist');
+    }
+    // Offline practice: lure the bot WO toward the noise
+    if (this.offlinePractice) {
+      for (const bot of this.practiceBots) {
+        if (bot.role === 'wo' && bot.alertState === 'patrol') {
+          bot.lureTarget = { x: pkt.x, z: pkt.z };
+          bot.lureTimer = 7.0;
+        }
+      }
+    }
+  }
+
+  /** Fake-noise target for the WO HUD arrow (null when inactive). */
+  public getWoFakeNoiseTarget(): { x: number; z: number } | null {
+    return this.woFakeNoiseTimer > 0.05 ? this.woFakeNoisePos : null;
+  }
+
+  public getFakeNoiseCooldown(): number {
+    return this.fakeNoiseCooldown;
+  }
+
+  public getLocalCarryDropTarget(): THREE.Vector3 {
+    const d = this.posSatpam?.config.dropOffPosition ?? POS_SATPAM_DROPOFF_POS;
+    return new THREE.Vector3(d.x, 0, d.z);
   }
 
   public isLocalMimicMode(): boolean {
@@ -1464,7 +1693,13 @@ export class MultiplayerMatchController {
         nearestClue.z + nearestClue.dirZ * 5.0,
       );
       if (nearestClue.taskId === 'buffet') {
-        witnessText = `Meja Prasmanan diacak-acak! Tadi dia lari ke arah ${escapeZone}!`;
+        witnessText = `Meja Sate Ayam diacak-acak! Tadi dia lari ke arah ${escapeZone}!`;
+      } else if (nearestClue.taskId === 'rendang') {
+        witnessText = `Rendang ludes diserbu! Tadi dia lari ke arah ${escapeZone}!`;
+      } else if (nearestClue.taskId === 'sirup') {
+        witnessText = `Es Sirup / Bakso tumpah di timur! Pelakunya ke arah ${escapeZone}!`;
+      } else if (nearestClue.taskId === 'souvenir') {
+        witnessText = `Kotak Souvenir VIP diembat! Tadi dia kabur ke arah ${escapeZone}!`;
       } else if (nearestClue.taskId === 'tupperware') {
         witnessText = `Tadi ada yang bungkus Tupperware, buru-buru ke arah ${escapeZone}!`;
       } else if (nearestClue.taskId === 'sabotage') {
@@ -1513,13 +1748,16 @@ export class MultiplayerMatchController {
     return true;
   }
 
+  /** Number of completed objectives among the 6 stations (sabotage does NOT count). */
+  public getCompletedCount(): number {
+    let n = 0;
+    for (const t of MP_COUNTED_TASKS) if (this.objectives[t]) n++;
+    return n;
+  }
+
+  /** Any 4 out of 6 stations unlock BOTH escape exits. */
   public areAllTasksCompleted(): boolean {
-    return (
-      this.objectives.buffet &&
-      this.objectives.tupperware &&
-      this.objectives.sabotage &&
-      this.objectives.zuppa
-    );
+    return this.getCompletedCount() >= MP_TASKS_REQUIRED;
   }
 
   public getObjectives(): Readonly<Record<MpTaskId, boolean>> {
@@ -1598,6 +1836,13 @@ export class MultiplayerMatchController {
     this.hudScratch.isBlackoutActive = this.isBlackoutActive();
     this.hudScratch.isDiscoActive = this.isRemixActive();
     this.hudScratch.isOfflinePractice = this.offlinePractice;
+    this.hudScratch.completedCount = this.getCompletedCount();
+    this.hudScratch.requiredCount = MP_TASKS_REQUIRED;
+    this.hudScratch.blindKind = this.blindTimer > 0.02 ? this.blindKind : null;
+    this.hudScratch.blindRemaining = this.blindTimer;
+    this.hudScratch.blindTotal = this.blindTotal;
+    this.hudScratch.fakeNoiseCooldown = this.fakeNoiseCooldown;
+    this.hudScratch.woFakeNoiseActive = this.woFakeNoiseTimer > 0.05;
     return this.hudScratch;
   }
 
@@ -1630,8 +1875,16 @@ export class MultiplayerMatchController {
     this.posSatpam?.setDropOffVisible(false);
     this.posSatpam?.setRescueHighlight(false);
 
-    const sp = this.getSpawnForAssignment(myAssign);
+    const sp = this.getSpawnForAssignment(myAssign, true);
     this.callbacks.onLocalTeleport(sp.x, sp.z, myAssign.role === 'wo' ? Math.PI : 0);
+
+    // DBD-style headstart: Staff WO is blind & frozen while Penyusup disperse
+    if (myAssign.role === 'wo') {
+      this.startBlind('start', MP_START_BLIND_SECONDS);
+    }
+    if (this.sync.isHost()) {
+      this.sync.broadcastBlind({ type: 'START_BLIND', durationSec: MP_START_BLIND_SECONDS });
+    }
 
     // Broadcast initial transform right away
     this.sync.broadcastLocalPlayerTransform(
@@ -1714,8 +1967,11 @@ export class MultiplayerMatchController {
     this.posSatpam?.setDropOffVisible(false);
     this.posSatpam?.setRescueHighlight(false);
 
-    const sp = this.getSpawnForAssignment(assignments[localId]);
+    const sp = this.getSpawnForAssignment(assignments[localId], true);
     this.callbacks.onLocalTeleport(sp.x, sp.z, role === 'wo' ? Math.PI : 0);
+    if (role === 'wo') {
+      this.startBlind('start', MP_START_BLIND_SECONDS);
+    }
     this.announceRoleStart();
   }
 
@@ -1744,6 +2000,10 @@ export class MultiplayerMatchController {
     this.localEscaped = false;
     this.localMimicMode = false;
     this.localStunTimer = 0;
+    this.blindTimer = 0;
+    this.blindKind = null;
+    this.woFakeNoiseTimer = 0;
+    this.pendingClues.length = 0;
     this.blackoutRemaining = 0;
     this.remixRemaining = 0;
     this.mcEvent = null;
@@ -1851,6 +2111,26 @@ export class MultiplayerMatchController {
     if (this.woNoisePingTimer > 0) {
       this.woNoisePingTimer = Math.max(0, this.woNoisePingTimer - dt);
     }
+    if (this.woFakeNoiseTimer > 0) {
+      this.woFakeNoiseTimer = Math.max(0, this.woFakeNoiseTimer - dt);
+      if (this.woFakeNoiseTimer === 0) this.woFakeNoisePos = null;
+    }
+    if (this.fakeNoiseCooldown > 0) {
+      this.fakeNoiseCooldown = Math.max(0, this.fakeNoiseCooldown - dt);
+    }
+    if (this.blindTimer > 0) {
+      this.blindTimer = Math.max(0, this.blindTimer - dt);
+      if (this.blindTimer === 0) this.blindKind = null;
+    }
+    // Delayed Evidence Clues (spawn 5s AFTER task completion, beside the station)
+    for (let ci = this.pendingClues.length - 1; ci >= 0; ci--) {
+      const pc = this.pendingClues[ci];
+      pc.delay -= dt;
+      if (pc.delay <= 0) {
+        this.pendingClues.splice(ci, 1);
+        this.spawnEvidenceClue(pc.taskId, pc.playerId, pc.x, pc.z, pc.dirX, pc.dirZ);
+      }
+    }
     if (this.gateBangCooldown > 0) {
       this.gateBangCooldown = Math.max(0, this.gateBangCooldown - dt);
     }
@@ -1878,7 +2158,7 @@ export class MultiplayerMatchController {
     }
     // Slight struggle bar decay (~4.5%/s) while carried so rapid mashing (~14 fast taps / ~5.5s) feels tense!
     if (this.localPrisonerStatus === 'CARRIED' && this.localStrugglePct > 0) {
-      this.localStrugglePct = Math.max(0, this.localStrugglePct - dt * 4.5);
+      this.localStrugglePct = Math.max(0, this.localStrugglePct - dt * 1.5);
     }
 
     // Check if local Staff WO carrying a prisoner reached Pos Satpam drop-off zone!
@@ -2019,6 +2299,11 @@ export class MultiplayerMatchController {
   ): void {
     if (!this.active || this.matchEnded || this.localRole !== 'penyusup' || this.localIsCaught) return;
 
+    if (taskId !== 'sabotage' && this.objectives[taskId]) {
+      this.callbacks.onToast('✅ Stasiun ini sudah selesai — cari stasiun lain!');
+      return;
+    }
+
     if (taskId === 'sabotage') {
       if (kind === 'organ') {
         if (this.organSabotageCooldown > 0.1) {
@@ -2028,7 +2313,7 @@ export class MultiplayerMatchController {
           );
           return;
         }
-        this.organSabotageCooldown = 28.0;
+        this.organSabotageCooldown = 35.0;
       } else {
         if (this.fuseSabotageCooldown > 0.1) {
           this.sound.playUiClick();
@@ -2037,7 +2322,7 @@ export class MultiplayerMatchController {
           );
           return;
         }
-        this.fuseSabotageCooldown = 28.0;
+        this.fuseSabotageCooldown = 35.0;
       }
     }
 
@@ -2127,6 +2412,7 @@ export class MultiplayerMatchController {
    */
   public triggerWoCatchWhistle(localPos: THREE.Vector3, lookYaw: number): void {
     if (!this.active || this.matchEnded || this.localRole !== 'wo') return;
+    if (this.isLocalBlindLocked()) return;
     if (this.localCarryingTargetId !== null) {
       this.callbacks.onToast('🏃 Bawa tahanan dulu ke Pos Satpam (arah Barat Daya)!', 'default');
       return;
@@ -3072,37 +3358,57 @@ export class MultiplayerMatchController {
       }
     }
 
-    // Spawn visible 25-second Evidence Clue Prop + escape direction footprints on the floor!
-    const fallbackCoords: Record<MpTaskId, { x: number; z: number }> = {
-      buffet: { x: -10.2, z: -1.8 },
-      tupperware: { x: -23.5, z: -4.5 },
-      sabotage: pkt.kind === 'organ' ? { x: 9.2, z: 6.2 } : { x: -14.2, z: -1.8 },
-      zuppa: { x: 21.4, z: -10.6 },
-    };
-    const cx = typeof pkt.x === 'number' ? pkt.x : fallbackCoords[pkt.taskId].x;
-    const cz = typeof pkt.z === 'number' ? pkt.z : fallbackCoords[pkt.taskId].z;
-    this.spawnEvidenceClue(pkt.taskId, pkt.playerId, cx, cz, pkt.dirX ?? 0, pkt.dirZ ?? 1);
+    // Evidence Clue is scheduled 5.0s AFTER completion and placed BESIDE the station (never under the player's feet)
+    const stationBase =
+      pkt.taskId === 'sabotage'
+        ? pkt.kind === 'organ'
+          ? { x: 9.2, z: 6.2 }
+          : { x: -14.2, z: -1.8 }
+        : STATION_POS[pkt.taskId];
+    // Offset 1.1m toward the room centre so the mess sits next to the table, not on the player
+    const toCx = -stationBase.x;
+    const toCz = -stationBase.z;
+    const toLen = Math.hypot(toCx, toCz) || 1;
+    const cx = stationBase.x + (toCx / toLen) * 1.1;
+    const cz = stationBase.z + (toCz / toLen) * 1.1;
+    this.pendingClues.push({
+      delay: 5.0,
+      taskId: pkt.taskId,
+      playerId: pkt.playerId,
+      x: cx,
+      z: cz,
+      dirX: pkt.dirX ?? 0,
+      dirZ: pkt.dirZ ?? 1,
+    });
 
-    // Pop crisp golden confetti + rising celebratory chime whenever a task is newly completed!
-    if (!wasDone) {
-      this.vfx.spawnConfettiBurst(new THREE.Vector3(cx, 0, cz), 26);
+    // STRICT ROLE ISOLATION: Staff WO never receives Penyusup action toasts / VFX / chimes!
+    const isPenyusupViewer = this.localRole === 'penyusup';
+
+    if (!wasDone && isPenyusupViewer) {
+      this.vfx.spawnConfettiBurst(new THREE.Vector3(stationBase.x, 0, stationBase.z), 18);
       this.sound.playTaskCompleteChime();
     }
 
-    if (pkt.taskId !== 'sabotage' && !wasDone) {
+    if (pkt.taskId !== 'sabotage' && !wasDone && isPenyusupViewer) {
       const labels: Record<MpTaskId, string> = {
-        buffet: '🍢 Misi Prasmanan Selesai! (Jejak bumbu tertinggal 25d)',
+        buffet: '🍢 Sate Ayam Beres!',
+        rendang: '🍛 Rendang Beres!',
+        sirup: '🍧 Es Sirup / Bakso Beres!',
         tupperware: '🥡 Tupperware Emak Terbungkus! Tekan [F] untuk sembunyikan di saku!',
-        sabotage: '⚡ Sabotase Sukses!',
+        souvenir: '🎁 Kotak Souvenir VIP Diembat!',
         zuppa: '🍲 Zuppa Soup Emas Dicuri! Tekan [F] untuk sembunyikan di saku!',
+        sabotage: '⚡ Sabotase Sukses!',
       };
-      this.callbacks.onToast(labels[pkt.taskId], 'good');
+      this.callbacks.onToast(
+        `${labels[pkt.taskId]} (${this.getCompletedCount()}/${MP_TASKS_REQUIRED} — jejak muncul 5d lagi, cepat menjauh!)`,
+        'good',
+      );
     }
 
-    if (!wasDone && this.areAllTasksCompleted()) {
+    if (!wasDone && this.areAllTasksCompleted() && this.getCompletedCount() === MP_TASKS_REQUIRED && isPenyusupViewer) {
       this.sound.playLockdownAlarm();
       this.callbacks.onToast(
-        '🚪 SEMUA 4 MISI SELESAI! Penyusup segera kabur lewat Gapura Janur!',
+        `🚪 ${MP_TASKS_REQUIRED}/6 MISI SELESAI! 2 PINTU KABUR TERBUKA: Gapura Janur (Selatan) & Pintu Darurat Samping (Timur Laut)!`,
         'twist',
       );
     }
@@ -3257,10 +3563,17 @@ export class MultiplayerMatchController {
         }
         if (woId !== localId) {
           const victimName = this.assignments[targetId]?.nickname ?? 'Penyusup';
-          this.callbacks.onToast(
-            `🚨 ${victimName} sedang digendong WO! Siram pakai Es Sirup / Piring untuk menolong!`,
-            'twist',
-          );
+          if (this.localRole === 'penyusup') {
+            this.callbacks.onToast(
+              `🚨 ${victimName} sedang digendong WO! Siram pakai Es Sirup / Piring untuk menolong!`,
+              'twist',
+            );
+          } else {
+            this.callbacks.onToast(
+              `🚨 Rekan WO sedang menggendong ${victimName} ke Pos Satpam!`,
+              'good',
+            );
+          }
         }
       }
       return;
@@ -3281,7 +3594,9 @@ export class MultiplayerMatchController {
       const stunLabel = isSplash ? '😵 AW! LENGKET BANGET!' : '😵 AW! LICIN BANGET!';
       if (woId === localId) {
         this.localCarryingTargetId = null;
-        this.localStunTimer = 2.5;
+        this.localStunTimer = MP_DROP_BLIND_SECONDS;
+        // DBD-style dizzy blind (3.0s): WO cannot see where the escaped Penyusup ran!
+        this.startBlind('drop', MP_DROP_BLIND_SECONDS);
         this.callbacks.onCameraShake(0.3, 0.36);
         this.callbacks.onLocalKnockback(
           -Math.sin(this.localRig?.root.rotation.y ?? 0),
@@ -3293,15 +3608,15 @@ export class MultiplayerMatchController {
         }
         this.callbacks.onToast(
           isSplash
-            ? '🍧 DISIRAM REKANNYA! Tahanan lolos & kamu kena stun 2.5d!'
-            : '💥 AW! LICIN BANGET! Tahanan berhasil meronta lepas (Stun 2.5d)!',
+            ? '🍧 DISIRAM REKANNYA! Tahanan lolos & kamu kena pusing 3d!'
+            : '💥 AW! LICIN BANGET! Tahanan berhasil meronta lepas (Pusing 3d)!',
           'twist',
         );
       } else {
         const woRp = this.remotePlayers.get(woId);
         if (woRp) {
           woRp.carryingTargetId = null;
-          woRp.stunUntil = performance.now() + 2500;
+          woRp.stunUntil = performance.now() + 3000;
           this.emotes.spawnBubble(stunLabel, 'alert', woRp.rig.root, 2.8);
           this.vfx.spawnComicPopup(isSplash ? '🍧 SPLASH!' : '💥 LOLOS!', 'gold', woRp.rig.root.position);
         }
@@ -3309,7 +3624,7 @@ export class MultiplayerMatchController {
         const pBot = this.practiceBots.find((b) => b.id === woId);
         if (pBot) {
           pBot.alertState = 'stunned';
-          pBot.stunTimer = 2.5;
+          pBot.stunTimer = 3.0;
           pBot.whistleCd = 4.0;
           pBot.navigator.reset();
         }
@@ -3422,8 +3737,10 @@ export class MultiplayerMatchController {
         this.callbacks.onToast(
           woId === localId
             ? `🔒 ${victimName} berhasil dikunci di Pos Satpam!`
-            : `🔒 ${victimName} dikunci di Pos Satpam! Copet kunci di sabuk belakang WO untuk membebaskan!`,
-          woId === localId ? 'good' : 'twist',
+            : this.localRole === 'wo'
+              ? `🔒 ${victimName} dikunci di Pos Satpam!`
+              : `🔒 ${victimName} dikunci di Pos Satpam! Copet kunci di sabuk belakang WO untuk membebaskan!`,
+          woId === localId || this.localRole === 'wo' ? 'good' : 'twist',
         );
       }
 
@@ -3639,10 +3956,13 @@ export class MultiplayerMatchController {
       const b = this.objectiveBeacons[i];
       let shouldShow = false;
       if (showForRole) {
-        if (b.key === 'escape') {
+        if (b.key === 'escape' || b.key === 'escape2') {
           shouldShow = allDone;
+        } else if (b.key === 'sabotage') {
+          shouldShow = false;
         } else {
-          shouldShow = !this.objectives[b.key];
+          // Hide a station beacon once that station is done
+          shouldShow = !this.objectives[b.key] && !allDone;
         }
       }
       b.group.visible = shouldShow;
@@ -3757,6 +4077,8 @@ export class MultiplayerMatchController {
         loseSightTimer: 0,
         stunTimer: 0,
         investigateJailTimer: 0,
+        lureTarget: null,
+        lureTimer: 0,
       });
     }
   }
@@ -3772,6 +4094,18 @@ export class MultiplayerMatchController {
       if (bot.investigateJailTimer > 0) bot.investigateJailTimer = Math.max(0, bot.investigateJailTimer - dt);
 
       const pos = rp.rig.root.position;
+
+      // 6s match-start headstart: practice WO bot stands still while Penyusup disperse
+      if (bot.role === 'wo' && this.elapsedSeconds < MP_START_BLIND_SECONDS) {
+        rp.targetX = pos.x;
+        rp.targetZ = pos.z;
+        rp.animState = 'idle';
+        continue;
+      }
+      if (bot.lureTimer > 0) {
+        bot.lureTimer = Math.max(0, bot.lureTimer - dt);
+        if (bot.lureTimer === 0) bot.lureTarget = null;
+      }
       const wp = bot.waypoints[bot.wpIdx];
       let targetX = wp.x;
       let targetZ = wp.z;
@@ -3822,7 +4156,7 @@ export class MultiplayerMatchController {
           curZ,
           dropPos.x,
           dropPos.z,
-          2.25, // 75% carry speed!
+          2.6, // 85% carry speed!
           dt,
           this.neighborsScratch,
           this.steerScratch,
@@ -3885,6 +4219,10 @@ export class MultiplayerMatchController {
             this.sound.playAlert();
             this.emotes.spawnBubble('⚠️ HEH! MENCURIGAKAN!', 'alert', rp.rig.root, 2.2);
             this.callbacks.onToast('⚠️ Staff WO curiga padamu! Lari atau aktifkan Jalan Santai [C]!', 'twist');
+          } else if (bot.lureTarget && bot.lureTimer > 0) {
+            targetX = bot.lureTarget.x;
+            targetZ = bot.lureTarget.z;
+            speed = 2.75;
           } else if (bot.investigateJailTimer > 0) {
             targetX = dropPos.x;
             targetZ = dropPos.z;
@@ -3929,6 +4267,11 @@ export class MultiplayerMatchController {
             }
           }
         }
+      } else if (bot.role === 'wo' && bot.lureTarget && bot.lureTimer > 0) {
+        // Fake noise lure: bot WO walks toward the noise
+        targetX = bot.lureTarget.x;
+        targetZ = bot.lureTarget.z;
+        speed = 2.75;
       } else if (bot.role === 'wo' && bot.investigateJailTimer > 0) {
         // Player missed Tusuk Sate lockpick inside jail -> WO rushes back to Pos Satpam!
         targetX = dropPos.x;
@@ -3941,7 +4284,7 @@ export class MultiplayerMatchController {
         bot.taskTimer -= dt;
         if (bot.taskTimer <= 0) {
           bot.taskTimer = 28 + Math.random() * 14;
-          const nextTask = (['buffet', 'tupperware', 'sabotage', 'zuppa'] as MpTaskId[]).find(
+          const nextTask = (['buffet', 'tupperware', 'zuppa', 'rendang', 'sirup', 'souvenir'] as MpTaskId[]).find(
             (t) => !this.objectives[t],
           );
           if (nextTask) {
@@ -4022,7 +4365,17 @@ export class MultiplayerMatchController {
       tupperware: false,
       sabotage: false,
       zuppa: false,
+      rendang: false,
+      sirup: false,
+      souvenir: false,
     };
+    this.pendingClues.length = 0;
+    this.blindTimer = 0;
+    this.blindTotal = 0;
+    this.blindKind = null;
+    this.fakeNoiseCooldown = 0;
+    this.woFakeNoiseTimer = 0;
+    this.woFakeNoisePos = null;
     this.whistleCharges = this.maxWhistleCharges;
     this.blackoutRemaining = 0;
     this.remixRemaining = 0;
@@ -4256,11 +4609,63 @@ export class MultiplayerMatchController {
     }
   }
 
-  private getSpawnForAssignment(assign: MpRoleAssignment): Vec3 {
+  private getSpawnForAssignment(assign: MpRoleAssignment, isLocal = false): Vec3 {
     if (assign.role === 'wo') {
       return WO_SPAWNS[assign.spawnIdx % WO_SPAWNS.length];
     }
-    return PENYUSUP_SPAWNS[assign.spawnIdx % PENYUSUP_SPAWNS.length];
+    if (isLocal) {
+      return this.pickFarPenyusupSpawn();
+    }
+    // Remote Penyusup rigs are re-positioned by their own first transform packet anyway.
+    return MP_PENYUSUP_SPAWN_POINTS[assign.spawnIdx % MP_PENYUSUP_SPAWN_POINTS.length].position;
+  }
+
+  /** Current Staff WO positions (live remote rigs, else assigned spawns / local WO). */
+  private collectWoPositions(): Array<{ x: number; z: number }> {
+    const out: Array<{ x: number; z: number }> = [];
+    if (this.localRole === 'wo' && this.localRig) {
+      out.push({ x: this.localRig.root.position.x, z: this.localRig.root.position.z });
+    }
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.role !== 'wo') continue;
+      out.push({ x: rp.rig.root.position.x, z: rp.rig.root.position.z });
+    }
+    if (out.length === 0) {
+      for (const a of Object.values(this.assignments)) {
+        if (a.role === 'wo') {
+          const sp = WO_SPAWNS[a.spawnIdx % WO_SPAWNS.length];
+          out.push({ x: sp.x, z: sp.z });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Randomized FAR spawn / respawn: among the distributed spawn points pick randomly among those
+   * >= 14m from EVERY Staff WO (fallback: the single farthest point when the map is tight).
+   */
+  public pickFarPenyusupSpawn(): Vec3 {
+    const wos = this.collectWoPositions();
+    const minDist = (p: { x: number; z: number }): number => {
+      let m = Infinity;
+      for (const w of wos) m = Math.min(m, Math.hypot(p.x - w.x, p.z - w.z));
+      return m;
+    };
+    const valid: Vec3[] = [];
+    let farthest: Vec3 = MP_PENYUSUP_SPAWN_POINTS[0].position;
+    let farthestD = -1;
+    for (const sp of MP_PENYUSUP_SPAWN_POINTS) {
+      const d = wos.length === 0 ? Infinity : minDist(sp.position);
+      if (d >= MIN_FAR_SPAWN_DIST) valid.push(sp.position);
+      if (d > farthestD) {
+        farthestD = d;
+        farthest = sp.position;
+      }
+    }
+    const picked = valid.length > 0 ? valid[Math.floor(Math.random() * valid.length)] : farthest;
+    const safe = this.collision.resolveCircle(picked.x, picked.z, 0.38, this.colScratch);
+    return { x: safe.x, y: 0, z: safe.z };
   }
 
   private setRemoteHeldItem(rp: MpRemotePlayer, itemType: ItemType): void {
@@ -4349,6 +4754,7 @@ export class MultiplayerMatchController {
       this.scene.remove(rp.rig.root);
     }
     this.remotePlayers.clear();
+    this.pendingClues.length = 0;
 
     for (const c of this.evidenceClues) {
       this.scene.remove(c.group);

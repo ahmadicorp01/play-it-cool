@@ -520,7 +520,88 @@ export class VFXManager {
     }
   }
 
+  // Staff WO carry guidance arrow (golden floating 3D arrow pointing along the ground toward Pos Satpam)
+  private carryArrow: THREE.Group | null = null;
+
+  private buildCarryArrow(): THREE.Group {
+    const g = new THREE.Group();
+    g.name = 'wo_carry_guide_arrow';
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffc933,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.9), mat);
+    shaft.position.z = -0.25;
+    const headGeo = new THREE.ConeGeometry(0.48, 0.8, 4);
+    headGeo.rotateX(Math.PI / 2); // cone tip -> +Z
+    const head = new THREE.Mesh(headGeo, mat);
+    head.scale.y = 0.2;
+    head.position.z = 0.6;
+    const glow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.04, 1.9),
+      new THREE.MeshBasicMaterial({
+        color: 0xfff0a0,
+        transparent: true,
+        opacity: 0.28,
+        depthTest: false,
+      }),
+    );
+    glow.position.z = 0.1;
+    g.add(glow, shaft, head);
+    g.traverse((o) => {
+      o.renderOrder = 18;
+    });
+    g.visible = false;
+    return g;
+  }
+
+  /**
+   * Shows / updates the golden carry arrow in front of the carrying Staff WO.
+   * Hidden automatically when `visible` is false (prisoner locked in or dropped).
+   */
+  public updateCarryArrow(
+    visible: boolean,
+    from: THREE.Vector3,
+    target: THREE.Vector3,
+    elapsed: number,
+  ): void {
+    if (!visible) {
+      if (this.carryArrow) this.carryArrow.visible = false;
+      return;
+    }
+    if (!this.carryArrow) {
+      this.carryArrow = this.buildCarryArrow();
+      this.scene.add(this.carryArrow);
+    }
+    const dx = target.x - from.x;
+    const dz = target.z - from.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = dx / len;
+    const nz = dz / len;
+    const dist = 2.1;
+    this.carryArrow.visible = true;
+    this.carryArrow.position.set(
+      from.x + nx * dist,
+      0.32 + Math.sin(elapsed * 4.2) * 0.07,
+      from.z + nz * dist,
+    );
+    this.carryArrow.rotation.y = Math.atan2(dx, dz);
+    const pulse = 1 + Math.sin(elapsed * 6.0) * 0.07;
+    this.carryArrow.scale.setScalar(pulse);
+  }
+
   public dispose(): void {
+    if (this.carryArrow) {
+      this.scene.remove(this.carryArrow);
+      this.carryArrow.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        if (m.material) (m.material as THREE.Material).dispose();
+      });
+      this.carryArrow = null;
+    }
     for (const p of this.popups) {
       this.scene.remove(p.sprite);
       p.sprite.material.map?.dispose();

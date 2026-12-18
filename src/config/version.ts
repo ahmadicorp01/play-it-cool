@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.5.1-beta';
+export const APP_VERSION = 'v1.5.2-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,28 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Sepatu Karakter, Ibu-Ibu Kondangan Feminin & Mempelai Pria + Wanita',
+    titleEn: 'Character Shoes, Feminine Ibu-Ibu Kondangan & Groom + Bride Pelaminan',
+    itemsId: [
+      'Kepala NPC tidak lagi berputar 360°: tulang Head/Neck sepenuhnya dikendalikan animasi FBX, tatapan NPC kini memutar seluruh badan dengan sudut terpendek.',
+      'Semua karakter kini memakai sepatu (sneakers putih, pantofel, sepatu kulit hitam WO, flat krem Ibu) dan perbaikan warna kulit hanya berlaku untuk material kulit.',
+      'Posisi duduk kursi & sofa Pelaminan dikalibrasi ulang (paha di atas bantalan, betis menggantung di depan tepi kursi).',
+      'Ponsel, kipas, piring, dan barang bawaan kini menempel di telapak tangan kanan dan bergerak bersama animasi lengan, hilang saat emote selesai.',
+      'Ibu-Ibu Kondangan tanpa topi: bulu mata lentik, pipi merona, bibir koral, anting mutiara, sanggul + tusuk konde emas, kebaya & kain batik.',
+      'Pelaminan kini Pria + Wanita: Mempelai Pria berbeskap krem-emas + peci, Mempelai Wanita berkebaya putih-emas + siger emas + kerudung transparan.',
+    ],
+    itemsEn: [
+      'NPC heads no longer spin 360°: Head/Neck bones are fully driven by the FBX mixer, and eye-contact now turns the whole body via shortest-angle yaw.',
+      'Every character now wears shoes (white sneakers, loafers, polished black WO shoes, cream Ibu flats) and the dark-skin fix only touches skin materials.',
+      'Recalibrated chair and Pelaminan sofa sitting (thighs on the cushion, shins hanging in front of the seat edge).',
+      'Phone, fan, plate and held items now stay gripped in the right palm and move with the arm animation, hiding when the emote ends.',
+      'Hatless feminine Ibu-Ibu Kondangan: curled lashes, rosy blush, coral lips, pearl earrings, sanggul with golden tusuk konde, kebaya and batik skirt.',
+      'Pelaminan is strictly Groom + Bride: cream-gold beskap with peci, and a white-gold kebaya bride with golden siger and translucent veil.',
+    ],
+  },
+  {
+    version: 'v1.5.1-beta',
     date: 'Desember 2026',
     titleId: 'Perbaikan Animasi Emote FBX, Posisi Duduk Kursi & Shading Halus',
     titleEn: 'FBX Emote Animation Fix, Calibrated Chair Sitting & Smooth Shading',

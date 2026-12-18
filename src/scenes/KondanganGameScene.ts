@@ -493,7 +493,12 @@ export class KondanganGameScene {
 
     // Spawn smiling Bride & Groom Chibi Couple waving joyfully atop the North Pelaminan stage!
     this.weddingCouple = createWeddingCouple();
-    this.weddingCouple.root.position.set(0, 0.44, -16.3);
+    // FBX couple sits on the Pelaminan loveseat (seat top 0.99m); procedural couple stands on the dais
+    if (this.weddingCouple.seatedOnSofa) {
+      this.weddingCouple.root.position.set(0, 0.55, -16.6);
+    } else {
+      this.weddingCouple.root.position.set(0, 0.44, -16.3);
+    }
     this.scene.add(this.weddingCouple.root);
 
     // Auto-bake 0.5m Grid A* Walkability Map inflated by +0.45m character radius margin!

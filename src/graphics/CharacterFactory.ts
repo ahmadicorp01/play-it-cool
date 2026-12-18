@@ -14,6 +14,7 @@ import { batchStaticGroup } from './GeometryBatcher';
 import {
   cloneStyledCharacterModel,
   getCharacterTemplate,
+  getShoeHex,
   retintCharacterMaterials,
   type CharacterModelId,
   type CharacterModelTemplate,
@@ -110,6 +111,7 @@ export interface CharacterRig extends CharacterJoints {
 }
 
 export interface CharacterBuildOptions {
+  weddingOutfit?: 'groom' | 'bride';
   variantIndex?: number;
   displayName?: string;
   isKruKatering?: boolean;
@@ -680,12 +682,13 @@ function buildFbxClipMap(
   const runClip = findMatchingClip(clips, ['run', 'sprint', 'jog'], ['carry']) ?? walkClip;
   const carryWalkClip = findMatchingClip(clips, ['walk_carry', 'run_carry', 'carry']) ?? walkClip;
   const sitClip = findMatchingClip(clips, ['sitdown', 'sit']);
-  const yesClip = findMatchingClip(clips, ['yes', 'wave']) ?? idleClip;
-  const interactClip = findMatchingClip(clips, ['interact']) ?? idleClip;
+  const yesClip = findMatchingClip(clips, ['yes']) ?? idleClip;
+  // Held-prop emotes drive the right arm via real clips so phone/fan stay gripped in hand
+  const phoneClip = findMatchingClip(clips, ['interact', 'shoot_onehanded']) ?? idleClip;
   const eatClip = findMatchingClip(clips, ['interact', 'pickup']) ?? idleClip;
   const poseClip = findMatchingClip(clips, ['victory', 'wave', 'cheer']) ?? idleClip;
   const waveClip = findMatchingClip(clips, ['wave']);
-  const fanClip = waveClip ?? findMatchingClip(clips, ['no']) ?? idleClip;
+  const fanClip = waveClip ?? findMatchingClip(clips, ['victory', 'no']) ?? idleClip;
   const danceClip = findMatchingClip(clips, ['jump', 'victory', 'wave']) ?? idleClip;
   const carriedClip = findMatchingClip(clips, ['defeat', 'jump']) ?? idleClip;
   const stunnedClip = findMatchingClip(clips, ['recievehit', 'receivehit', 'defeat']) ?? idleClip;
@@ -709,9 +712,9 @@ function buildFbxClipMap(
   if (sitClip) bind('sit', sitClip, true, 1.0);
   else bind('sit', idleClip, false, 1.0);
   bind('nod', yesClip, false, 1.0);
-  bind('phone', interactClip, false, 1.0);
+  bind('phone', phoneClip, false, phoneClip && /shoot/i.test(phoneClip.name) ? 0.35 : 1.0);
   bind('pose', poseClip, false, 0.85);
-  bind('fan', fanClip, false, waveClip ? 1.4 : 1.0);
+  bind('fan', fanClip, false, waveClip ? 1.4 : /victory/i.test(fanClip?.name ?? '') ? 1.3 : 1.0);
   bind('eat', eatClip, false, eatClip && /pickup/i.test(eatClip.name) ? 0.85 : 1.0);
   bind('dance', danceClip, false, 1.2);
   bind('whistle', whistleClip, false, 0.85);
@@ -871,22 +874,228 @@ function buildFbxChefToqueAccessory(): THREE.Group {
   return g;
 }
 
+const shoeGeoCache = new Map<string, THREE.BufferGeometry>();
+const shoeMatCache = new Map<number, THREE.MeshStandardMaterial>();
+
+function getShoeGeometry(): THREE.BufferGeometry {
+  let geo = shoeGeoCache.get('shoe');
+  if (!geo) {
+    // Compact stylized shoe: rounded sole block + toe cap (meters, toe pointing +Z)
+    const sole = new RoundedBoxGeometry(0.105, 0.07, 0.25, 3, 0.03);
+    geo = sole;
+    shoeGeoCache.set('shoe', geo);
+  }
+  return geo;
+}
+
+function getShoeMaterial(hex: number): THREE.MeshStandardMaterial {
+  let mat = shoeMatCache.get(hex);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.5, metalness: 0.06 });
+    shoeMatCache.set(hex, mat);
+  }
+  return mat;
+}
+
+/**
+ * Mounts compact stylized shoes onto the lower-leg tip bones (bind-pose aligned) so EVERY
+ * Quaternius character visibly wears proper footwear (the pack merges feet into the Skin slot).
+ */
+function attachFbxShoes(
+  container: THREE.Object3D,
+  bones: FbxBoneMap,
+  shoeHex: number,
+): void {
+  container.updateMatrixWorld(true);
+  const targets = [bones.leftLowerLeg, bones.rightLowerLeg];
+  const worldPos = new THREE.Vector3();
+  const worldQuat = new THREE.Quaternion();
+  const worldScale = new THREE.Vector3();
+
+  for (const bone of targets) {
+    if (!bone) continue;
+    const tip = bone.children.find((c) => (c as THREE.Bone).isBone) ?? bone;
+    tip.getWorldPosition(worldPos);
+    bone.getWorldQuaternion(worldQuat);
+    bone.getWorldScale(worldScale);
+
+    const target = worldPos.clone();
+    target.y = Math.max(target.y, 0) + 0.035;
+    target.z += 0.065;
+
+    const mesh = new THREE.Mesh(getShoeGeometry(), getShoeMaterial(shoeHex));
+    mesh.name = 'fbx_shoe';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+
+    const holder = new THREE.Group();
+    holder.name = 'fbx_shoe_holder';
+    holder.position.copy(bone.worldToLocal(target));
+    holder.quaternion.copy(worldQuat).invert();
+    holder.scale.setScalar(1 / Math.max(worldScale.y, 0.0001));
+    holder.add(mesh);
+    bone.add(holder);
+  }
+}
+
+/**
+ * Feminine Ibu-Ibu Kondangan facial details: lentik eyelashes, rosy blush, coral lips,
+ * pearl earrings, and a sculpted sanggul bun with golden tusuk konde.
+ */
+function buildFbxIbuFeminineDetails(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'fbx_ibu_feminine';
+
+  const lashMat = new THREE.MeshStandardMaterial({ color: 0x120c0a, roughness: 0.5 });
+  const blushMat = new THREE.MeshStandardMaterial({
+    color: 0xff8ea4,
+    roughness: 0.9,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  const lipMat = new THREE.MeshStandardMaterial({ color: 0xe0566a, roughness: 0.35 });
+  const pearlMat = new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.12, metalness: 0.25 });
+  const bunMat = new THREE.MeshStandardMaterial({ color: 0x2b1a12, roughness: 0.7 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3b149, roughness: 0.25, metalness: 0.75 });
+
+  for (const side of [-1, 1]) {
+    // Curved lentik lashes fanning from the outer upper corner of each eye
+    for (let i = 0; i < 3; i++) {
+      const lash = new THREE.Mesh(new THREE.CapsuleGeometry(0.0045, 0.045, 3, 6), lashMat);
+      lash.position.set(side * (0.155 + i * 0.012), 0.268 + i * 0.016, 0.205 - i * 0.004);
+      lash.rotation.z = -side * (0.65 + i * 0.35);
+      lash.rotation.y = side * 0.5;
+      g.add(lash);
+    }
+
+    const blush = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), blushMat);
+    blush.scale.set(1.2, 0.7, 0.25);
+    blush.position.set(side * 0.135, 0.15, 0.19);
+    blush.rotation.y = side * 0.55;
+    g.add(blush);
+
+    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), pearlMat);
+    pearl.position.set(side * 0.243, 0.12, 0.0);
+    g.add(pearl);
+  }
+
+  const lips = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.0085, 6, 14, Math.PI), lipMat);
+  lips.rotation.z = Math.PI;
+  lips.position.set(0, 0.105, 0.2);
+  g.add(lips);
+
+  const sanggul = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), bunMat);
+  sanggul.scale.set(1.05, 0.9, 0.85);
+  sanggul.position.set(0, 0.36, -0.245);
+  g.add(sanggul);
+
+  const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 8), goldMat);
+  pin.rotation.z = Math.PI / 2 - 0.22;
+  pin.position.set(0, 0.4, -0.25);
+  g.add(pin);
+
+  g.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+    }
+  });
+  return g;
+}
+
+function buildFbxPeciAccessory(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'fbx_groom_peci';
+  const peciMat = new THREE.MeshStandardMaterial({ color: 0x15151a, roughness: 0.78 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3b149, roughness: 0.3, metalness: 0.7 });
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.215, 0.11, 18), peciMat);
+  cap.position.set(0, 0.5, 0.0);
+  g.add(cap);
+  const trim = new THREE.Mesh(new THREE.TorusGeometry(0.212, 0.008, 6, 20), goldMat);
+  trim.rotation.x = Math.PI / 2;
+  trim.position.set(0, 0.455, 0.0);
+  g.add(trim);
+  g.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+    }
+  });
+  return g;
+}
+
+function buildFbxBrideCrownAndVeil(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'fbx_bride_siger_veil';
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xe9b94a, roughness: 0.22, metalness: 0.82 });
+  const veilMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.8,
+    transparent: true,
+    opacity: 0.5,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  // Golden Siger / Mahkota Pengantin: arched band with rising spires
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.02, 8, 20, Math.PI), goldMat);
+  band.position.set(0, 0.42, 0.02);
+  band.rotation.set(-0.15, 0, 0);
+  g.add(band);
+  for (let i = -2; i <= 2; i++) {
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.03 - Math.abs(i) * 0.004, 0.12 - Math.abs(i) * 0.02, 6), goldMat);
+    const a = Math.PI / 2 + i * 0.5;
+    spire.position.set(Math.cos(a) * 0.22, 0.42 + Math.sin(a) * 0.22 + 0.03, 0.02);
+    spire.rotation.z = -i * 0.5;
+    g.add(spire);
+  }
+
+  // Translucent white bridal kerudung draping behind the head
+  const veil = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.95), veilMat);
+  veil.position.set(0, 0.0, -0.285);
+  veil.rotation.x = 0.12;
+  g.add(veil);
+  const veilTop = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.3), veilMat);
+  veilTop.position.set(0, 0.5, -0.12);
+  veilTop.rotation.x = -1.0;
+  g.add(veilTop);
+
+  g.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+    }
+  });
+  return g;
+}
+
 function buildFbxVisualInstance(
   modelId: CharacterModelId,
   role: CharacterRole,
   variantIndex: number,
   isKruKatering: boolean,
+  weddingOutfit?: 'groom' | 'bride',
 ): FbxVisualInstance | null {
   const cloned = cloneStyledCharacterModel(modelId, {
     role,
     variantIndex,
     isKruKatering,
+    weddingOutfit,
   });
   if (!cloned) return null;
 
   const { template, container, modelRoot } = cloned;
   const bones = mapFbxBones(modelRoot);
   const inv = template.invBoneScale;
+
+  // Every character wears proper shoes (bind-pose aligned on the lower-leg tips)
+  attachFbxShoes(
+    container,
+    bones,
+    getShoeHex(modelId, { role, variantIndex, isKruKatering, weddingOutfit }),
+  );
 
   // Compensated 1.0 world-meter anchors mounted directly on real FBX skeleton bones!
   const torsoAnchor = new THREE.Group();
@@ -962,7 +1171,21 @@ function buildFbxVisualInstance(
   }
 
   // Attach lightweight role-signature accessories directly onto FBX bones
-  if (modelId === 'wo') {
+  if (modelId === 'wo' && weddingOutfit === 'groom') {
+    headAnchor.add(buildFbxPeciAccessory());
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xe3b149,
+      roughness: 0.28,
+      metalness: 0.72,
+    });
+    for (let i = 0; i < 3; i++) {
+      const button = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), goldMat);
+      button.position.set(0, 0.34 - i * 0.07, 0.235);
+      button.castShadow = false;
+      button.receiveShadow = false;
+      torsoAnchor.add(button);
+    }
+  } else if (modelId === 'wo') {
     headAnchor.add(buildFbxWoHeadAccessories());
     const goldMat = new THREE.MeshStandardMaterial({
       color: 0xe3b149,
@@ -976,6 +1199,11 @@ function buildFbxVisualInstance(
     torsoAnchor.add(lapelPin);
   } else if (modelId === 'chef') {
     headAnchor.add(buildFbxChefToqueAccessory());
+  } else if (modelId === 'ibu') {
+    headAnchor.add(buildFbxIbuFeminineDetails());
+    if (weddingOutfit === 'bride') {
+      headAnchor.add(buildFbxBrideCrownAndVeil());
+    }
   }
 
   const mixer = new THREE.AnimationMixer(modelRoot);
@@ -1023,7 +1251,13 @@ function tryCreateFbxCharacter(
   const isKruKatering = Boolean(options.isKruKatering);
 
   const initialModelId = chooseInitialModelId(role, options);
-  const baseVisual = buildFbxVisualInstance(initialModelId, role, variantIndex, isKruKatering);
+  const baseVisual = buildFbxVisualInstance(
+    initialModelId,
+    role,
+    variantIndex,
+    isKruKatering,
+    options.weddingOutfit,
+  );
   if (!baseVisual) return null;
 
   const root = new THREE.Group();
@@ -1071,17 +1305,18 @@ function tryCreateFbxCharacter(
   carrySocket.name = 'wo_carry_socket';
 
   const emoteProps = getEmoteProps();
-  // Mount phone & fan cleanly near the head/ear so Emotes 2 & 4 read clearly with zero twisted arm bones!
+  // ALL handheld emote props live INSIDE the right-hand bone socket at a clean palm grip so they
+  // move naturally WITH the arm animation (never floating in mid-air!)
   emoteProps.phone.visible = false;
-  emoteProps.phone.position.set(-0.24, 0.21, 0.14);
-  emoteProps.phone.rotation.set(-0.18, 0.42, 0.22);
+  emoteProps.phone.position.set(0, 0.05, 0.03);
+  emoteProps.phone.rotation.set(-0.25, 0, 0);
 
   emoteProps.fan.visible = false;
-  emoteProps.fan.position.set(-0.23, 0.15, 0.24);
-  emoteProps.fan.rotation.set(0.22, 0.28, 0.12);
+  emoteProps.fan.position.set(0, 0.07, 0.03);
+  emoteProps.fan.rotation.set(0.15, 0, 0);
 
   emoteProps.plate.visible = false;
-  emoteProps.plate.position.set(0, 0.03, 0.06);
+  emoteProps.plate.position.set(0, 0.04, 0.05);
 
   let keyRingMesh: THREE.Group | null = null;
   if (role === 'wo_staff') {
@@ -1090,9 +1325,8 @@ function tryCreateFbxCharacter(
 
   const mountSocketsToVisual = (visual: FbxVisualInstance) => {
     visual.torsoAnchor.add(torso);
-    visual.headAnchor.add(head, emoteProps.phone, emoteProps.fan);
-    visual.rightHandAnchor.add(heldItemSocket);
-    visual.leftHandAnchor.add(emoteProps.plate);
+    visual.headAnchor.add(head);
+    visual.rightHandAnchor.add(heldItemSocket, emoteProps.phone, emoteProps.fan, emoteProps.plate);
     visual.carryAnchor.add(carrySocket);
     if (keyRingMesh) {
       visual.beltKeyAnchor.add(keyRingMesh);
@@ -1481,12 +1715,20 @@ function createProceduralCharacter(
 }
 
 const FBX_CROSSFADE_SEC = 0.18;
-// Calibrated seated offset for Quaternius FBX SitDown on 0.44m white wedding chairs:
-// Raises thighs cleanly onto the cushion surface and shifts back +0.14m clear of the backrest.
-const FBX_SEATED_OFFSET_Y = 0.38;
-const FBX_SEATED_OFFSET_Z = 0.14;
-const HEAD_UP_AXIS = new THREE.Vector3(0, 1, 0);
-const SCRATCH_QUAT = new THREE.Quaternion();
+// Calibrated from the Quaternius SitDown clip (thigh horizontal, shin vertical, hips drift back 0.21m):
+// +0.24m puts the thigh underside on the 0.44m wedding-chair cushion, and +0.20m forward keeps the
+// back clear of the backrest while the shins hang just in front of the seat edge.
+const FBX_SEATED_OFFSET_Y = 0.24;
+const FBX_SEATED_OFFSET_Z = 0.2;
+const LOOK_YAW_STATES: ReadonlySet<AnimationState> = new Set<AnimationState>([
+  'idle',
+  'nod',
+  'phone',
+  'fan',
+  'eat',
+  'pose',
+  'whistle',
+]);
 
 /**
  * Smooth Hybrid Character Animator:
@@ -1684,7 +1926,6 @@ export class CharacterAnimator {
       this.bindActiveFbxVisual(true);
     }
     const visual = ctrl.active;
-    const bones = visual.bones;
     const t = this.time;
     const blend = 1 - Math.exp(-13 * clampedDt);
 
@@ -1725,25 +1966,22 @@ export class CharacterAnimator {
       bodyRotZ = Math.sin(t * 7.5) * 0.08;
     }
 
-    // Animate floating fan & phone props smoothly without touching any arm bones
-    if (this.state === 'fan' && this.rig.emoteProps.fan.visible) {
-      this.rig.emoteProps.fan.rotation.z = 0.12 + Math.sin(t * 13.0) * 0.36;
-    }
-    if (this.state === 'phone' && this.rig.emoteProps.phone.visible) {
-      this.rig.emoteProps.phone.position.y = 0.21 + Math.sin(t * 3.6) * 0.012;
-    }
+    // Animate nothing on the props: they are gripped inside the right-hand socket and follow the arm clip.
 
-    // 3. Safe subtle NPC eye-contact head tracking (Head bone ONLY, world-up Y axis, clamped <= 0.25 rad!)
+    // 3. Safe NPC "Act Normal" eye-contact: smoothly turn the WHOLE body (never the neck/head bone!)
+    // using the shortest-angle delta so walking behind an NPC can never wrap into a 360° spin.
     const headBlend =
       this.lookWeight > 0.01 ? 1 - Math.exp(-this.lookSpeed * clampedDt) : blend;
-    const goalYaw = this.lookWeight > 0.01 ? this.lookYawTarget * this.lookWeight : 0;
-    this.currentLookYaw = THREE.MathUtils.lerp(this.currentLookYaw, goalYaw, headBlend);
-
-    if (bones.head && Math.abs(this.currentLookYaw) > 0.002) {
-      const safeYaw = THREE.MathUtils.clamp(this.currentLookYaw, -0.25, 0.25);
-      SCRATCH_QUAT.setFromAxisAngle(HEAD_UP_AXIS, safeYaw);
-      bones.head.quaternion.multiply(SCRATCH_QUAT);
-    }
+    const goalYaw =
+      this.lookWeight > 0.01 && LOOK_YAW_STATES.has(this.state) && !isSeatedNow
+        ? THREE.MathUtils.clamp(this.lookYawTarget * this.lookWeight, -0.7, 0.7)
+        : 0;
+    const yawDiff = Math.atan2(
+      Math.sin(goalYaw - this.currentLookYaw),
+      Math.cos(goalYaw - this.currentLookYaw),
+    );
+    this.currentLookYaw += yawDiff * headBlend;
+    bodyRotY += this.currentLookYaw;
 
     // 4. Smoothly apply whole-body root transforms (cleanly restores Y=0, Z=0 upon standing up!)
     const { bodyPivot } = this.rig;
@@ -2203,6 +2441,7 @@ export class CharacterAnimator {
 
 export interface WeddingCoupleHandle {
   root: THREE.Group;
+  seatedOnSofa?: boolean;
   update(elapsed: number): void;
 }
 
@@ -2217,7 +2456,43 @@ export function createWeddingCouple(): WeddingCoupleHandle {
   const peciMat = createVinylMat(0x222026, 0.48, 0.08);
   const jasmineMat = createVinylMat(0xfffdf8, 0.36, 0.04);
 
-  const groom = createCharacter('guest_npc', { displayName: 'Sultan Kevin', variantIndex: 1 });
+  const groom = createCharacter('wo_staff', {
+    displayName: 'Sultan Kevin',
+    variantIndex: 1,
+    weddingOutfit: 'groom',
+  });
+  const bride = createCharacter('ibu_kepo', {
+    displayName: 'Rina (Bride)',
+    weddingOutfit: 'bride',
+  });
+  const fbxCouple = Boolean(groom.isFbxRig && bride.isFbxRig);
+
+  if (fbxCouple) {
+    // Strictly PRIA + WANITA: Groom (char_wo Beskap + Peci) left, Bride (char_ibu Kebaya + Siger + Veil) right,
+    // both seated on the Pelaminan loveseat facing the guests.
+    groom.root.position.set(-0.45, 0, 0);
+    bride.root.position.set(0.45, 0, 0);
+    groom.root.rotation.y = 0.05;
+    bride.root.rotation.y = -0.05;
+    const groomAnim = new CharacterAnimator(groom, 'sit', 0);
+    const brideAnim = new CharacterAnimator(bride, 'sit', 0);
+    groomAnim.setSeated(true);
+    brideAnim.setSeated(true);
+    root.add(groom.root, bride.root);
+
+    let lastElapsed = 0;
+    return {
+      root,
+      seatedOnSofa: true,
+      update(elapsed: number) {
+        const dt = Math.min(0.05, Math.max(0.001, elapsed - lastElapsed));
+        lastElapsed = elapsed;
+        groomAnim.update(dt);
+        brideAnim.update(dt);
+      },
+    };
+  }
+
   groom.root.position.set(-0.46, 0, 0);
   groom.root.rotation.y = 0.08;
   const peci = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.2, 0.48, 3, 0.06), peciMat);
@@ -2232,7 +2507,6 @@ export function createWeddingCouple(): WeddingCoupleHandle {
   garland.receiveShadow = false;
   groom.torso.add(garland);
 
-  const bride = createCharacter('ibu_kepo', { displayName: 'Rina (Bride)' });
   bride.root.position.set(0.46, 0, 0);
   bride.root.rotation.y = -0.08;
   const crown = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.034, 8, 16, Math.PI), goldMat);

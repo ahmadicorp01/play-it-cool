@@ -382,6 +382,56 @@ export function getIbuKebayaTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * Radiant White & Gold bridal Kebaya Pengantin brocade for the Pelaminan Bride.
+ */
+export function getBrideKebayaTexture(): THREE.CanvasTexture {
+  const key = 'kebaya_bride';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const { canvas, ctx } = createCanvas(1024);
+  ctx.scale(2, 2);
+
+  const grad = ctx.createLinearGradient(0, 0, 0, size);
+  grad.addColorStop(0, '#fffaf0');
+  grad.addColorStop(1, '#f6ead0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Gold brocade florets
+  for (let y = 24; y < size; y += 48) {
+    for (let x = 24; x < size; x += 48) {
+      const ox = (y / 48) % 2 === 0 ? 0 : 24;
+      ctx.fillStyle = '#d9a937';
+      for (let p = 0; p < 5; p++) {
+        const a = (p * Math.PI * 2) / 5;
+        ctx.beginPath();
+        ctx.arc(x + ox + Math.cos(a) * 6, y + Math.sin(a) * 6, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fff3c4';
+      ctx.beginPath();
+      ctx.arc(x + ox, y, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Gold lace placket down the front center
+  ctx.fillStyle = 'rgba(217, 169, 55, 0.85)';
+  ctx.fillRect(256 - 14, 90, 28, size - 90);
+  ctx.strokeStyle = '#b8862b';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(256 - 66, 38);
+  ctx.lineTo(256, 138);
+  ctx.lineTo(256 + 66, 38);
+  ctx.stroke();
+
+  return finalizeTexture(key, canvas, 1, 1, false);
+}
+
+/**
  * Patterned terracotta-brown & cream Batik skirt (Kain Jarik) for CHAR_IBU.
  */
 export function getIbuBatikSkirtTexture(): THREE.CanvasTexture {

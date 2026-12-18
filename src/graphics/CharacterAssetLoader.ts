@@ -3,6 +3,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { CharacterRole } from '../types/game.types';
 import {
+  getBrideKebayaTexture,
   getBudiBatikTexture,
   getGuestBatikTexture,
   getIbuBatikSkirtTexture,
@@ -35,7 +36,10 @@ export interface CharacterLoadProgress {
   failed: CharacterModelId[];
 }
 
+export type WeddingOutfit = 'groom' | 'bride';
+
 export interface CharacterStyleOptions {
+  weddingOutfit?: WeddingOutfit;
   role: CharacterRole;
   variantIndex?: number;
   isKruKatering?: boolean;
@@ -173,8 +177,13 @@ function ensureCylindricalUVs(mesh: THREE.Mesh): void {
     for (let k = g.start; k < end; k++) {
       const vi = indexAttr ? indexAttr.getX(k) : k;
       // u = 0.5 at dead center front (+Z) so Kebaya V-neck & center lace align on chest!
-      const u = Math.atan2(alignedX[vi], alignedZ[vi]) / (Math.PI * 2) + 0.5;
-      const v = THREE.MathUtils.clamp((alignedY[vi] - loY) / spanY, 0, 1);
+      const u =
+        Math.atan2(alignedX[vi], alignedZ[vi]) / (Math.PI * 2) + 0.5 + Math.abs(alignedX[vi]) * 0.45;
+      const v = THREE.MathUtils.clamp(
+        (alignedY[vi] - loY) / spanY + Math.abs(alignedX[vi]) * 0.3,
+        0,
+        1.5,
+      );
       uvs[vi * 2] = u;
       uvs[vi * 2 + 1] = v;
     }
@@ -549,6 +558,39 @@ function getHairHexForOptions(modelId: CharacterModelId, options: CharacterStyle
 const GUEST_EXTRA_SHIRT_TINTS = [0xffffff, 0xfff8ee, 0xf2f7ff, 0xfff0f0, 0xf2fff4];
 const IBU_GUEST_KEBAYA_TINTS = [0xffffff, 0xffe4df, 0xe8e2ff, 0xfff3d8];
 
+export function getShoeHex(modelId: CharacterModelId, options: CharacterStyleOptions): number {
+  if (modelId === 'wo') return 0x18181b;
+  if (modelId === 'ibu') return 0xe8d5b7;
+  if (modelId === 'chef') return 0x2a1f1b;
+  return options.role === 'player' ? 0xf2efe9 : 0x2a1f1b;
+}
+
+/**
+ * Injects a lightweight local-height shader split so the long Ibu dress shows the
+ * Kebaya texture above the waist and the Batik Kain skirt texture below it.
+ */
+function applyBatikSkirtShader(mat: THREE.MeshStandardMaterial, _tint: number): void {
+  const skirtTex = getIbuBatikSkirtTexture();
+  mat.customProgramCacheKey = () => 'ibu_kebaya_batik_skirt_v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.skirtMap = { value: skirtTex };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vLocalH;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLocalH = position.z;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vLocalH;\nuniform sampler2D skirtMap;',
+      )
+      .replace(
+        '#include <map_fragment>',
+        `vec4 kebayaCol = texture2D( map, vMapUv );
+        vec4 skirtCol = texture2D( skirtMap, vMapUv * vec2( 2.0, 1.0 ) );
+        diffuseColor *= mix( kebayaCol, skirtCol, 1.0 - smoothstep( 1.02, 1.12, vLocalH ) );`,
+      );
+  };
+}
+
 function convertAndStyleMaterial(
   srcMat: THREE.Material,
   modelId: CharacterModelId,
@@ -574,8 +616,21 @@ function convertAndStyleMaterial(
     emissiveIntensity: 0,
   });
 
-  // 1. SKIN: Automatically fix overly dark Quaternius skin (#030303 -> warm cozy Indonesian skin!)
-  // Soft cozy toy-like roughness + subtle warm bounce so low-poly facets look smooth like Fall Guys.
+  // 0. FOOTWEAR: never recolor shoe/boot/feet/sole slots into skin tone!
+  if (/shoe|boot|feet|foot|sole|sneaker/.test(lname)) {
+    stdMat.color.setHex(getShoeHex(modelId, options));
+    stdMat.roughness = 0.5;
+    stdMat.metalness = 0.05;
+    return stdMat;
+  }
+
+  // Hatless Ibu-Ibu Kondangan safeguard: hide any leftover hat / tophat slot.
+  if (modelId === 'ibu' && /hat/.test(lname)) {
+    stdMat.visible = false;
+    return stdMat;
+  }
+
+  // 1. SKIN: Only materials explicitly named skin/head get the warm skin recolor.
   if (lname.includes('skin') || lname.includes('head')) {
     if (getRelativeLuminance(srcColor) < 0.14) {
       stdMat.color.setHex(getSkinHexForOptions(modelId, options));
@@ -638,17 +693,30 @@ function convertAndStyleMaterial(
       return stdMat;
     }
   } else if (modelId === 'ibu') {
-    if (lname.includes('shirt') || lname.includes('torso') || lname.includes('dress')) {
-      stdMat.map = getIbuKebayaTexture();
+    if (
+      lname.includes('shirt') ||
+      lname.includes('torso') ||
+      lname.includes('dress') ||
+      lname.includes('clothes')
+    ) {
+      const isBride = options.weddingOutfit === 'bride';
+      stdMat.map = isBride ? getBrideKebayaTexture() : getIbuKebayaTexture();
       const tintIdx =
         options.role === 'ibu_kepo'
           ? 0
           : ((variant % IBU_GUEST_KEBAYA_TINTS.length) + IBU_GUEST_KEBAYA_TINTS.length) %
             IBU_GUEST_KEBAYA_TINTS.length;
-      stdMat.color.setHex(IBU_GUEST_KEBAYA_TINTS[tintIdx]);
+      stdMat.color.setHex(isBride ? 0xffffff : IBU_GUEST_KEBAYA_TINTS[tintIdx]);
       stdMat.roughness = 0.82;
       stdMat.metalness = 0.0;
+      applyBatikSkirtShader(stdMat, isBride ? 0xfff0cf : 0xffffff);
       stdMat.needsUpdate = true;
+      return stdMat;
+    }
+    if (lname.includes('band')) {
+      stdMat.color.setHex(0xd2a23c);
+      stdMat.roughness = 0.4;
+      stdMat.metalness = 0.5;
       return stdMat;
     }
     if (lname.includes('pants') || lname.includes('skirt')) {
@@ -679,6 +747,29 @@ function convertAndStyleMaterial(
       return stdMat;
     }
   } else if (modelId === 'wo') {
+    if (options.weddingOutfit === 'groom') {
+      // Regal Cream-White & Gold Beskap / Jas Pengantin
+      if (lname.includes('black') || lname.includes('suit')) {
+        stdMat.color.setHex(0xf4ead0);
+        stdMat.roughness = 0.72;
+        stdMat.metalness = 0.02;
+        return stdMat;
+      }
+      if (lname.includes('shirt')) {
+        stdMat.color.setHex(0xffffff);
+        return stdMat;
+      }
+      if (lname.includes('detail') || lname.includes('belt')) {
+        stdMat.color.setHex(0xd2a23c);
+        stdMat.roughness = 0.4;
+        stdMat.metalness = 0.5;
+        return stdMat;
+      }
+      if (lname.includes('pants')) {
+        stdMat.color.setHex(0x1f2128);
+        return stdMat;
+      }
+    }
     if (lname.includes('black') || lname.includes('suit') || lname.includes('pants')) {
       stdMat.color.setHex(0x222630);
       stdMat.roughness = 0.68;
@@ -799,7 +890,10 @@ export function retintCharacterMaterials(
         const tintIdx = Math.floor(Math.abs(variantIndex) / 3) % GUEST_EXTRA_SHIRT_TINTS.length;
         mat.color.setHex(isPlayer ? 0xffffff : GUEST_EXTRA_SHIRT_TINTS[tintIdx]);
         mat.needsUpdate = true;
-      } else if (modelId === 'ibu' && (lname.includes('shirt') || lname.includes('dress'))) {
+      } else if (
+        modelId === 'ibu' &&
+        (lname.includes('shirt') || lname.includes('dress') || lname.includes('clothes'))
+      ) {
         mat.map = getIbuKebayaTexture();
         const tintIdx =
           ((variantIndex % IBU_GUEST_KEBAYA_TINTS.length) + IBU_GUEST_KEBAYA_TINTS.length) %

@@ -5,6 +5,10 @@ import { KONDANGAN_MAP_CONFIG } from './maps/kondangan.config';
 import { KondanganGameScene } from './scenes/KondanganGameScene';
 import { initCapacitorPlatform } from './platform/capacitorInit';
 import {
+  preloadCharacterAssets,
+  type CharacterLoadProgress,
+} from './graphics/CharacterAssetLoader';
+import {
   AssetShowcaseScene,
   type ShowcaseCameraPreset,
 } from './scenes/AssetShowcaseScene';
@@ -30,12 +34,56 @@ const CAMERA_VIEWS: Array<{ id: ShowcaseCameraPreset; label: string }> = [
   { id: 'reception', label: 'Reception' },
 ];
 
+function mountStartupLoadingOverlay(): {
+  update: (progress: CharacterLoadProgress) => void;
+  dismiss: () => void;
+} {
+  const overlay = document.createElement('div');
+  overlay.className = 'startup-loader-overlay';
+  overlay.innerHTML = `
+    <div class="startup-loader-card">
+      <div class="startup-loader-brand">PLAY IT COOL</div>
+      <div class="startup-loader-ribbon">🎋 MISI KONDANGAN</div>
+      <div class="startup-loader-bar-track">
+        <div class="startup-loader-bar-fill" style="width: 12%"></div>
+      </div>
+      <div class="startup-loader-status">Menyiapkan tamu kondangan... (0/4)</div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const fillEl = overlay.querySelector('.startup-loader-bar-fill') as HTMLDivElement | null;
+  const statusEl = overlay.querySelector('.startup-loader-status') as HTMLDivElement | null;
+
+  return {
+    update(progress: CharacterLoadProgress) {
+      const pct = Math.max(12, Math.round((progress.loaded / Math.max(1, progress.total)) * 100));
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (statusEl) {
+        statusEl.textContent = `Menyiapkan tamu kondangan... (${progress.loaded}/${progress.total})`;
+      }
+    },
+    dismiss() {
+      overlay.classList.add('fade-out');
+      window.setTimeout(() => overlay.remove(), 360);
+    },
+  };
+}
+
 async function bootstrap(): Promise<void> {
   await initCapacitorPlatform();
 
   const appRoot = document.getElementById('app');
   if (!appRoot) {
     throw new Error('Missing #app container in index.html');
+  }
+
+  // Preload & cache all 4 Quaternius animated FBX character templates ONCE at startup
+  const loaderUi = mountStartupLoadingOverlay();
+  try {
+    await preloadCharacterAssets((p) => loaderUi.update(p));
+  } catch (err) {
+    console.warn('[Bootstrap] Character FBX preload encountered an error, using fallback:', err);
   }
 
   const params = new URLSearchParams(window.location.search);
@@ -48,15 +96,17 @@ async function bootstrap(): Promise<void> {
     const showcase = new AssetShowcaseScene(appRoot, stateSync);
     showcase.start();
     mountShowcaseDebugHud(showcase);
+    loaderUi.dismiss();
     return;
   }
 
-  // Default route: Playable Map Kondangan with Budi + 12 Ambient Guest NPCs
+  // Default route: Playable Map Kondangan with Budi + Ambient Guest NPCs
   const stateSync = new LocalStateSync('playing');
   await stateSync.connect(KONDANGAN_MAP_CONFIG.id);
 
   const gameScene = new KondanganGameScene(appRoot, stateSync, KONDANGAN_MAP_CONFIG);
   gameScene.start();
+  loaderUi.dismiss();
 }
 
 function mountShowcaseDebugHud(showcase: AssetShowcaseScene): void {

@@ -193,14 +193,21 @@ function buildWoHeadOverlay(): THREE.Group {
 }
 
 /**
- * Live-swaps the visual costume overlay on any CharacterRig (Budi or Mabar players).
- * Zero rig recreation — attaches/removes lightweight cached outfit overlays on torso & head!
+ * Live-swaps the visual costume on any CharacterRig (Budi or Mabar players).
+ * - On Quaternius FBX rigs: cleanly toggles the active cached FBX disguise visual
+ *   (batik_tamu <-> kru_katering <-> staff_wo) while preserving camera, held items,
+ *   Name Tag badge, pocket bulge, and Supabase Realtime sync!
+ * - On procedural fallback rigs: attaches/removes lightweight outfit overlays on torso & head.
  */
 export function applyDisguiseToRig(rig: CharacterRig, disguiseId: DisguiseId): void {
   const prevTorso = rig.torso.getObjectByName(DISGUISE_TORSO_GROUP_NAME);
   if (prevTorso) rig.torso.remove(prevTorso);
   const prevHead = rig.head.getObjectByName(DISGUISE_HEAD_GROUP_NAME);
   if (prevHead) rig.head.remove(prevHead);
+
+  if (rig.setDisguiseVisual && rig.setDisguiseVisual(disguiseId)) {
+    return;
+  }
 
   if (disguiseId === 'kru_katering') {
     rig.torso.add(buildKruTorsoOverlay());

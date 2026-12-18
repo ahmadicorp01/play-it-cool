@@ -11,6 +11,66 @@ import {
   type FaceVariant,
 } from './ProceduralTextures';
 import { batchStaticGroup } from './GeometryBatcher';
+import {
+  cloneStyledCharacterModel,
+  getCharacterTemplate,
+  retintCharacterMaterials,
+  type CharacterModelId,
+  type CharacterModelTemplate,
+} from './CharacterAssetLoader';
+
+export type CharacterDisguiseVisualId = 'batik_tamu' | 'kru_katering' | 'staff_wo';
+
+export interface FbxBoneMap {
+  body: THREE.Bone | null;
+  hips: THREE.Bone | null;
+  abdomen: THREE.Bone | null;
+  torso: THREE.Bone | null;
+  neck: THREE.Bone | null;
+  head: THREE.Bone | null;
+  leftShoulder: THREE.Bone | null;
+  rightShoulder: THREE.Bone | null;
+  leftUpperArm: THREE.Bone | null;
+  leftLowerArm: THREE.Bone | null;
+  leftHand: THREE.Bone | null;
+  rightUpperArm: THREE.Bone | null;
+  rightLowerArm: THREE.Bone | null;
+  rightHand: THREE.Bone | null;
+  leftUpperLeg: THREE.Bone | null;
+  leftLowerLeg: THREE.Bone | null;
+  rightUpperLeg: THREE.Bone | null;
+  rightLowerLeg: THREE.Bone | null;
+}
+
+export interface FbxClipBinding {
+  clip: THREE.AnimationClip;
+  loopOnce: boolean;
+  timeScale: number;
+}
+
+export interface FbxVisualInstance {
+  modelId: CharacterModelId;
+  container: THREE.Group;
+  modelRoot: THREE.Group;
+  template: CharacterModelTemplate;
+  bones: FbxBoneMap;
+  mixer: THREE.AnimationMixer;
+  actions: Map<string, THREE.AnimationAction>;
+  clipMap: Partial<Record<AnimationState, FbxClipBinding>>;
+  torsoAnchor: THREE.Group;
+  headAnchor: THREE.Group;
+  rightHandAnchor: THREE.Group;
+  leftHandAnchor: THREE.Group;
+  beltKeyAnchor: THREE.Group;
+  carryAnchor: THREE.Group;
+}
+
+export interface FbxRigController {
+  active: FbxVisualInstance;
+  swapDisguiseVisual(disguiseId: CharacterDisguiseVisualId): boolean;
+  retintBatik(variantIndex: number): void;
+  onVisualSwapped: (() => void) | null;
+}
 
 export interface CharacterJoints {
   root: THREE.Group;
@@ -40,6 +100,10 @@ export interface CharacterRig extends CharacterJoints {
     fan: THREE.Group;
     plate: THREE.Group;
   };
+  isFbxRig?: boolean;
+  fbxController?: FbxRigController;
+  setDisguiseVisual?(disguiseId: CharacterDisguiseVisualId): boolean;
+  setBatikVariant?(variantIndex: number): void;
   setBodyVisible(visible: boolean): void;
   setJailKeyVisible(visible: boolean): void;
   clearHeldItem(): void;
@@ -511,11 +575,608 @@ function buildArticulatedLeg(
 }
 
 /**
- * Instantiates an adorable, proportional 1:2.2 chibi-vinyl Three.js character with
- * articulated 2-segment nested pivots (Shoulder->Elbow, Hip->Knee, Spine, Head),
- * crisp procedural Batik/Kebaya/WO textures, and soft radial floor contact shadows!
+ * Instantiates a character rig: uses preloaded Quaternius animated FBX models when available,
+ * and gracefully falls back to the articulated procedural chibi builder if any FBX is missing.
  */
 export function createCharacter(
+  role: CharacterRole,
+  options: CharacterBuildOptions = {},
+): CharacterRig {
+  const fbxRig = tryCreateFbxCharacter(role, options);
+  if (fbxRig) {
+    return fbxRig;
+  }
+  return createProceduralCharacter(role, options);
+}
+
+function findBoneByKeywords(
+  bones: readonly THREE.Bone[],
+  keywords: readonly string[],
+  excludeEnd = true,
+): THREE.Bone | null {
+  // Exact match pass first
+  for (const kw of keywords) {
+    const exact = bones.find((b) => b.name.toLowerCase() === kw);
+    if (exact) return exact;
+  }
+  // Substring match pass
+  for (const kw of keywords) {
+    const match = bones.find((b) => {
+      const n = b.name.toLowerCase();
+      if (excludeEnd && n.endsWith('_end')) return false;
+      return n.includes(kw);
+    });
+    if (match) return match;
+  }
+  return null;
+}
+
+function mapFbxBones(modelRoot: THREE.Object3D): FbxBoneMap {
+  const bones: THREE.Bone[] = [];
+  modelRoot.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone) {
+      bones.push(obj as THREE.Bone);
+    }
+  });
+
+  return {
+    body: findBoneByKeywords(bones, ['body', 'root']),
+    hips: findBoneByKeywords(bones, ['hips', 'pelvis']),
+    abdomen: findBoneByKeywords(bones, ['abdomen', 'spine1', 'spine']),
+    torso: findBoneByKeywords(bones, ['torso', 'chest', 'spine2', 'spine1', 'spine']),
+    neck: findBoneByKeywords(bones, ['neck']),
+    head: findBoneByKeywords(bones, ['head']),
+    leftShoulder: findBoneByKeywords(bones, ['shoulderl', 'leftshoulder', 'shoulder.l', 'shoulder_l']),
+    rightShoulder: findBoneByKeywords(bones, ['shoulderr', 'rightshoulder', 'shoulder.r', 'shoulder_r']),
+    leftUpperArm: findBoneByKeywords(bones, ['upperarml', 'leftarm', 'upper_arm.l', 'arm.l']),
+    leftLowerArm: findBoneByKeywords(bones, ['lowerarml', 'leftforearm', 'forearm.l', 'lower_arm.l']),
+    leftHand: findBoneByKeywords(bones, ['fistl', 'lefthand', 'hand.l', 'hand_l', 'wrist.l', 'lowerarml']),
+    rightUpperArm: findBoneByKeywords(bones, ['upperarmr', 'rightarm', 'upper_arm.r', 'arm.r']),
+    rightLowerArm: findBoneByKeywords(bones, ['lowerarmr', 'rightforearm', 'forearm.r', 'lower_arm.r']),
+    rightHand: findBoneByKeywords(bones, ['fistr', 'righthand', 'hand.r', 'hand_r', 'wrist.r', 'lowerarmr']),
+    leftUpperLeg: findBoneByKeywords(bones, ['upperlegl', 'leftupleg', 'thigh.l', 'upper_leg.l']),
+    leftLowerLeg: findBoneByKeywords(bones, ['lowerlegl', 'leftleg', 'shin.l', 'calf.l', 'lower_leg.l']),
+    rightUpperLeg: findBoneByKeywords(bones, ['upperlegr', 'rightupleg', 'thigh.r', 'upper_leg.r']),
+    rightLowerLeg: findBoneByKeywords(bones, ['lowerlegr', 'rightleg', 'shin.r', 'calf.r', 'lower_leg.r']),
+  };
+}
+
+function findMatchingClip(
+  clips: readonly THREE.AnimationClip[],
+  keywords: readonly string[],
+  avoidKeywords: readonly string[] = [],
+): THREE.AnimationClip | null {
+  const shortName = (c: THREE.AnimationClip): string => {
+    const idx = c.name.lastIndexOf('|');
+    return (idx >= 0 ? c.name.slice(idx + 1) : c.name).toLowerCase();
+  };
+
+  for (const kw of keywords) {
+    const exact = clips.find((c) => shortName(c) === kw);
+    if (exact) return exact;
+  }
+  for (const kw of keywords) {
+    const match = clips.find((c) => {
+      const sn = shortName(c);
+      if (!sn.includes(kw)) return false;
+      for (const bad of avoidKeywords) {
+        if (sn.includes(bad)) return false;
+      }
+      return true;
+    });
+    if (match) return match;
+  }
+  return null;
+}
+
+function buildFbxClipMap(
+  clips: readonly THREE.AnimationClip[],
+): Partial<Record<AnimationState, FbxClipBinding>> {
+  const idleClip = findMatchingClip(clips, ['idle', 'breath', 'stand']) ?? clips[0] ?? null;
+  const walkClip = findMatchingClip(clips, ['walk'], ['carry']) ?? idleClip;
+  const runClip = findMatchingClip(clips, ['run', 'sprint', 'jog'], ['carry']) ?? walkClip;
+  const carryWalkClip = findMatchingClip(clips, ['walk_carry', 'run_carry', 'carry']) ?? walkClip;
+  const sitClip = findMatchingClip(clips, ['sitdown', 'sit']);
+  const victoryClip = findMatchingClip(clips, ['victory', 'wave', 'cheer', 'interact']) ?? idleClip;
+  const jumpClip = findMatchingClip(clips, ['jump', 'victory']) ?? idleClip;
+  const hitClip = findMatchingClip(clips, ['recievehit', 'receivehit', 'hit', 'jump']) ?? idleClip;
+  const defeatClip = findMatchingClip(clips, ['defeat', 'recievehit', 'receivehit']) ?? idleClip;
+  const pointClip = findMatchingClip(clips, ['whistle', 'shoot_onehanded', 'interact']) ?? idleClip;
+
+  const map: Partial<Record<AnimationState, FbxClipBinding>> = {};
+  const bind = (
+    st: AnimationState,
+    clip: THREE.AnimationClip | null,
+    loopOnce = false,
+    timeScale = 1.0,
+  ) => {
+    if (clip) map[st] = { clip, loopOnce, timeScale };
+  };
+
+  bind('idle', idleClip, false, 1.0);
+  bind('walk', walkClip, false, 1.08);
+  bind('sneak', walkClip, false, 0.72);
+  bind('panic', runClip, false, 1.18);
+  bind('carrying', carryWalkClip, false, 0.96);
+  if (sitClip) bind('sit', sitClip, true, 1.0);
+  else bind('sit', idleClip, false, 1.0);
+  bind('pose', victoryClip, false, 0.8);
+  bind('dance', jumpClip ?? victoryClip, false, 1.18);
+  bind('eat', idleClip, false, 1.0);
+  bind('phone', idleClip, false, 1.0);
+  bind('fan', idleClip, false, 1.0);
+  bind('nod', idleClip, false, 1.0);
+  bind('whistle', pointClip, false, 0.9);
+  bind('carried', hitClip, false, 1.35);
+  bind('stunned', defeatClip, false, 0.85);
+
+  return map;
+}
+
+function createGoldenKeyRingMesh(): THREE.Group {
+  const kr = new THREE.Group();
+  kr.name = 'wo_jail_keyring';
+
+  const keyGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xffd84d,
+    emissive: 0x996200,
+    emissiveIntensity: 0.42,
+    roughness: 0.2,
+    metalness: 0.85,
+  });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 16), keyGoldMat);
+  ring.castShadow = false;
+  ring.receiveShadow = false;
+  kr.add(ring);
+
+  for (let k = 0; k < 2; k++) {
+    const keyGroup = new THREE.Group();
+    keyGroup.position.set((k - 0.5) * 0.04, -0.055, k * 0.015);
+    keyGroup.rotation.z = k === 0 ? 0.22 : -0.24;
+
+    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.008, 6, 10), keyGoldMat);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.095, 0.01), keyGoldMat);
+    blade.position.y = -0.06;
+    const tooth1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.01), keyGoldMat);
+    tooth1.position.set(0.014, -0.085, 0);
+    const tooth2 = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.012, 0.01), keyGoldMat);
+    tooth2.position.set(0.012, -0.105, 0);
+    keyGroup.add(bow, blade, tooth1, tooth2);
+    keyGroup.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        o.castShadow = false;
+        o.receiveShadow = false;
+      }
+    });
+    kr.add(keyGroup);
+  }
+  return kr;
+}
+
+function buildFbxWoHeadAccessories(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'fbx_wo_accessories';
+
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x141720,
+    roughness: 0.16,
+    metalness: 0.42,
+  });
+  const glintMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.08,
+    metalness: 0.0,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xe3b149,
+    roughness: 0.24,
+    metalness: 0.75,
+  });
+
+  // Sleek dark security sunglasses sitting cleanly across the FBX eyes (+Z front)
+  for (const side of [-1, 1]) {
+    const lens = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.068, 0.024, 2, 0.009), darkMat);
+    lens.position.set(side * 0.082, 0.225, 0.232);
+    lens.rotation.y = side * -0.14;
+    g.add(lens);
+
+    const shine = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.011, 0.006), glintMat);
+    shine.position.set(side * 0.082 - 0.016, 0.24, 0.246);
+    shine.rotation.z = 0.35;
+    g.add(shine);
+  }
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.018, 0.02), darkMat);
+  bridge.position.set(0, 0.232, 0.236);
+  g.add(bridge);
+
+  // Golden tactical security earpiece on right ear (-X when facing +Z)
+  const earpiece = new THREE.Mesh(new RoundedBoxGeometry(0.028, 0.068, 0.028, 2, 0.007), goldMat);
+  earpiece.position.set(-0.225, 0.185, 0.01);
+  g.add(earpiece);
+
+  g.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+    }
+  });
+  return g;
+}
+
+function buildFbxChefToqueAccessory(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'fbx_chef_toque';
+
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.56,
+    metalness: 0.02,
+  });
+  const bandMat = new THREE.MeshStandardMaterial({
+    color: 0xe6dcc8,
+    roughness: 0.62,
+    metalness: 0.02,
+  });
+
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 0.09, 14), bandMat);
+  band.position.set(0, 0.45, -0.01);
+  g.add(band);
+
+  const puffCenter = new THREE.Mesh(new THREE.SphereGeometry(0.175, 12, 10), capMat);
+  puffCenter.scale.set(1.08, 0.78, 1.04);
+  puffCenter.position.set(0, 0.56, -0.01);
+  g.add(puffCenter);
+
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), capMat);
+    lobe.position.set(Math.cos(a) * 0.105, 0.555, -0.01 + Math.sin(a) * 0.105);
+    g.add(lobe);
+  }
+
+  g.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+    }
+  });
+  return g;
+}
+
+function buildFbxVisualInstance(
+  modelId: CharacterModelId,
+  role: CharacterRole,
+  variantIndex: number,
+  isKruKatering: boolean,
+): FbxVisualInstance | null {
+  const cloned = cloneStyledCharacterModel(modelId, {
+    role,
+    variantIndex,
+    isKruKatering,
+  });
+  if (!cloned) return null;
+
+  const { template, container, modelRoot } = cloned;
+  const bones = mapFbxBones(modelRoot);
+  const inv = template.invBoneScale;
+
+  // Compensated 1.0 world-meter anchors mounted directly on real FBX skeleton bones!
+  const torsoAnchor = new THREE.Group();
+  torsoAnchor.name = 'fbx_torso_anchor';
+  if (bones.torso) {
+    torsoAnchor.scale.setScalar(inv);
+    // Offset slightly down & back so existing chest badge / pocket bulge positions land flush on chest
+    torsoAnchor.position.set(0, -0.22 * inv, -0.10 * inv);
+    bones.torso.add(torsoAnchor);
+  } else {
+    torsoAnchor.position.set(0, 0.48, -0.1);
+    container.add(torsoAnchor);
+  }
+
+  const headAnchor = new THREE.Group();
+  headAnchor.name = 'fbx_head_anchor';
+  if (bones.head) {
+    headAnchor.scale.setScalar(inv);
+    bones.head.add(headAnchor);
+  } else {
+    headAnchor.position.set(0, 1.0, 0);
+    container.add(headAnchor);
+  }
+
+  // Right Hand anchor (FistR local Y points downward -> rotate Z by PI so props sit upright!)
+  const rightHandAnchor = new THREE.Group();
+  rightHandAnchor.name = 'fbx_right_hand_anchor';
+  if (bones.rightHand) {
+    rightHandAnchor.scale.setScalar(inv);
+    rightHandAnchor.position.set(0, 0.12 * inv, 0.04 * inv);
+    rightHandAnchor.rotation.z = Math.PI;
+    bones.rightHand.add(rightHandAnchor);
+  } else {
+    rightHandAnchor.position.set(-0.24, 0.56, 0.14);
+    container.add(rightHandAnchor);
+  }
+
+  const leftHandAnchor = new THREE.Group();
+  leftHandAnchor.name = 'fbx_left_hand_anchor';
+  if (bones.leftHand) {
+    leftHandAnchor.scale.setScalar(inv);
+    leftHandAnchor.position.set(0, 0.12 * inv, 0.04 * inv);
+    leftHandAnchor.rotation.z = Math.PI;
+    bones.leftHand.add(leftHandAnchor);
+  } else {
+    leftHandAnchor.position.set(0.24, 0.56, 0.14);
+    container.add(leftHandAnchor);
+  }
+
+  // Rear-Right Hips belt anchor for Staff WO golden Jail Key Ring
+  const beltKeyAnchor = new THREE.Group();
+  beltKeyAnchor.name = 'fbx_belt_key_anchor';
+  if (bones.hips) {
+    beltKeyAnchor.scale.setScalar(inv);
+    // Facing +Z => character's right side is -X, rear is -Z
+    beltKeyAnchor.position.set(-0.15 * inv, 0.04 * inv, -0.14 * inv);
+    bones.hips.add(beltKeyAnchor);
+  } else {
+    beltKeyAnchor.position.set(-0.15, 0.46, -0.14);
+    container.add(beltKeyAnchor);
+  }
+
+  // Upper Shoulder / Torso carry anchor for WO carrying caught Penyusup
+  const carryAnchor = new THREE.Group();
+  carryAnchor.name = 'fbx_carry_anchor';
+  if (bones.torso) {
+    carryAnchor.scale.setScalar(inv);
+    carryAnchor.position.set(0.10 * inv, 0.36 * inv, 0.02 * inv);
+    bones.torso.add(carryAnchor);
+  } else {
+    carryAnchor.position.set(0.10, 1.07, 0.02);
+    container.add(carryAnchor);
+  }
+
+  // Attach lightweight role-signature accessories directly onto FBX bones
+  if (modelId === 'wo') {
+    headAnchor.add(buildFbxWoHeadAccessories());
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xe3b149,
+      roughness: 0.28,
+      metalness: 0.72,
+    });
+    const lapelPin = new THREE.Mesh(new RoundedBoxGeometry(0.068, 0.044, 0.016, 1, 0.004), goldMat);
+    lapelPin.position.set(0.095, 0.31, 0.23);
+    lapelPin.castShadow = false;
+    lapelPin.receiveShadow = false;
+    torsoAnchor.add(lapelPin);
+  } else if (modelId === 'chef') {
+    headAnchor.add(buildFbxChefToqueAccessory());
+  }
+
+  const mixer = new THREE.AnimationMixer(modelRoot);
+  const clipMap = buildFbxClipMap(template.clips);
+  const actions = new Map<string, THREE.AnimationAction>();
+
+  return {
+    modelId,
+    container,
+    modelRoot,
+    template,
+    bones,
+    mixer,
+    actions,
+    clipMap,
+    torsoAnchor,
+    headAnchor,
+    rightHandAnchor,
+    leftHandAnchor,
+    beltKeyAnchor,
+    carryAnchor,
+  };
+}
+
+function chooseInitialModelId(
+  role: CharacterRole,
+  options: CharacterBuildOptions,
+): CharacterModelId {
+  if (options.isKruKatering) return 'chef';
+  if (role === 'wo_staff') return 'wo';
+  if (role === 'ibu_kepo') return 'ibu';
+  // Give 1/3 of non-katering ambient guests female Kebaya silhouette (char_ibu)
+  if (role === 'guest_npc' && options.variantIndex === 2 && getCharacterTemplate('ibu')) {
+    return 'ibu';
+  }
+  return 'budi';
+}
+
+function tryCreateFbxCharacter(
+  role: CharacterRole,
+  options: CharacterBuildOptions,
+): CharacterRig | null {
+  const variantIndex = options.variantIndex ?? 0;
+  const displayName = options.displayName ?? role;
+  const isKruKatering = Boolean(options.isKruKatering);
+
+  const initialModelId = chooseInitialModelId(role, options);
+  const baseVisual = buildFbxVisualInstance(initialModelId, role, variantIndex, isKruKatering);
+  if (!baseVisual) return null;
+
+  const root = new THREE.Group();
+  root.name = `char_${role}_${displayName}`;
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.name = 'body_pivot';
+  root.add(bodyPivot);
+
+  const contactShadow = createContactShadowMesh();
+  root.add(contactShadow);
+
+  bodyPivot.add(baseVisual.container);
+
+  // Shared gameplay socket containers — reparented cleanly onto whichever FBX disguise visual is active!
+  const hips = new THREE.Group();
+  hips.name = 'hips';
+  const torso = new THREE.Group();
+  torso.name = 'spine_torso';
+  const head = new THREE.Group();
+  head.name = 'head';
+
+  const leftShoulder = new THREE.Group();
+  leftShoulder.name = 'leftShoulder';
+  const leftElbow = new THREE.Group();
+  leftElbow.name = 'leftElbow';
+  const rightShoulder = new THREE.Group();
+  rightShoulder.name = 'rightShoulder';
+  const rightElbow = new THREE.Group();
+  rightElbow.name = 'rightElbow';
+  const leftHip = new THREE.Group();
+  leftHip.name = 'leftHip';
+  const leftKnee = new THREE.Group();
+  leftKnee.name = 'leftKnee';
+  const rightHip = new THREE.Group();
+  rightHip.name = 'rightHip';
+  const rightKnee = new THREE.Group();
+  rightKnee.name = 'rightKnee';
+
+  const heldItemSocket = new THREE.Group();
+  heldItemSocket.name = 'held_item_socket';
+  heldItemSocket.position.set(0, 0.02, 0.04);
+
+  const carrySocket = new THREE.Group();
+  carrySocket.name = 'wo_carry_socket';
+
+  const emoteProps = getEmoteProps();
+  emoteProps.phone.visible = false;
+  emoteProps.phone.position.set(0.01, 0.05, 0.04);
+  emoteProps.phone.rotation.set(-0.35, 0.25, 0.12);
+
+  emoteProps.fan.visible = false;
+  emoteProps.fan.position.set(0.01, 0.06, 0.04);
+  emoteProps.fan.rotation.set(0.25, 0.15, 0.1);
+
+  emoteProps.plate.visible = false;
+  emoteProps.plate.position.set(0, 0.03, 0.06);
+
+  let keyRingMesh: THREE.Group | null = null;
+  if (role === 'wo_staff') {
+    keyRingMesh = createGoldenKeyRingMesh();
+  }
+
+  const mountSocketsToVisual = (visual: FbxVisualInstance) => {
+    visual.torsoAnchor.add(torso);
+    visual.headAnchor.add(head);
+    visual.rightHandAnchor.add(heldItemSocket, emoteProps.phone, emoteProps.fan);
+    visual.leftHandAnchor.add(emoteProps.plate);
+    visual.carryAnchor.add(carrySocket);
+    if (keyRingMesh) {
+      visual.beltKeyAnchor.add(keyRingMesh);
+    }
+  };
+
+  mountSocketsToVisual(baseVisual);
+
+  // Lazy cache for live disguise FBX visuals (batik_tamu <-> kru_katering <-> staff_wo)
+  const variants = new Map<CharacterDisguiseVisualId, FbxVisualInstance>();
+  variants.set('batik_tamu', baseVisual);
+
+  const fbxController: FbxRigController = {
+    active: baseVisual,
+    onVisualSwapped: null,
+    swapDisguiseVisual(disguiseId: CharacterDisguiseVisualId): boolean {
+      let target = variants.get(disguiseId);
+      if (!target) {
+        const targetModelId: CharacterModelId =
+          disguiseId === 'kru_katering'
+            ? 'chef'
+            : disguiseId === 'staff_wo'
+              ? 'wo'
+              : initialModelId;
+        const targetRole: CharacterRole =
+          disguiseId === 'staff_wo' ? 'wo_staff' : role;
+        const built = buildFbxVisualInstance(
+          targetModelId,
+          targetRole,
+          variantIndex,
+          disguiseId === 'kru_katering',
+        );
+        if (!built) {
+          return false;
+        }
+        built.container.visible = false;
+        bodyPivot.add(built.container);
+        variants.set(disguiseId, built);
+        target = built;
+      }
+
+      if (target === fbxController.active) {
+        return true;
+      }
+
+      fbxController.active.container.visible = false;
+      target.container.visible = true;
+      mountSocketsToVisual(target);
+      fbxController.active = target;
+      fbxController.onVisualSwapped?.();
+      return true;
+    },
+    retintBatik(nextVariantIndex: number): void {
+      const base = variants.get('batik_tamu');
+      if (base) {
+        retintCharacterMaterials(base.modelRoot, base.modelId, nextVariantIndex, role === 'player');
+      }
+    },
+  };
+
+  return {
+    role,
+    displayName,
+    root,
+    bodyPivot,
+    hips,
+    torso,
+    head,
+    leftShoulder,
+    leftElbow,
+    rightShoulder,
+    rightElbow,
+    leftHip,
+    leftKnee,
+    rightHip,
+    rightKnee,
+    heldItemSocket,
+    carrySocket,
+    contactShadow,
+    keyRingMesh,
+    emoteProps,
+    isFbxRig: true,
+    fbxController,
+    setDisguiseVisual(disguiseId: CharacterDisguiseVisualId) {
+      return fbxController.swapDisguiseVisual(disguiseId);
+    },
+    setBatikVariant(nextVariantIndex: number) {
+      fbxController.retintBatik(nextVariantIndex);
+    },
+    setBodyVisible(visible: boolean) {
+      bodyPivot.visible = visible;
+      contactShadow.visible = visible;
+      heldItemSocket.visible = visible;
+    },
+    setJailKeyVisible(visible: boolean) {
+      if (keyRingMesh) {
+        keyRingMesh.visible = visible;
+      }
+    },
+    clearHeldItem() {
+      for (let i = heldItemSocket.children.length - 1; i >= 0; i--) {
+        const child = heldItemSocket.children[i];
+        child.visible = false;
+        heldItemSocket.remove(child);
+      }
+    },
+  };
+}
+
+/**
+ * Fallback procedural 1:2.2 chibi-vinyl Three.js character builder used if any FBX fails to load.
+ */
+function createProceduralCharacter(
   role: CharacterRole,
   options: CharacterBuildOptions = {},
 ): CharacterRig {
@@ -790,11 +1451,29 @@ export function createCharacter(
   };
 }
 
+const FBX_CROSSFADE_SEC = 0.18;
+const SCRATCH_EULER = new THREE.Euler(0, 0, 0, 'XYZ');
+const SCRATCH_QUAT = new THREE.Quaternion();
+
+function applyBoneEulerOffset(
+  bone: THREE.Bone | null,
+  rx: number,
+  ry: number,
+  rz: number,
+): void {
+  if (!bone) return;
+  if (Math.abs(rx) < 0.0005 && Math.abs(ry) < 0.0005 && Math.abs(rz) < 0.0005) return;
+  SCRATCH_EULER.set(rx, ry, rz, 'XYZ');
+  SCRATCH_QUAT.setFromEuler(SCRATCH_EULER);
+  bone.quaternion.multiply(SCRATCH_QUAT);
+}
+
 /**
- * Smooth Articulated 2-Segment Chibi Animator:
- * Drives Shoulder -> Elbow, Hip -> Knee, Spine, and Head pivots with natural bending
- * across all 10 states (Idle, Walk, Sneak, PanicRun, Eat, Phone, Pose, Fan, Nod, Whistle)
- * plus seated chair pose & "Act Normal" eye-contact head tracking!
+ * Smooth Hybrid Character Animator:
+ * - Drives Quaternius FBX skeletons via THREE.AnimationMixer with 0.18s smooth crossfades,
+ *   root-motion-safe clips, smart procedural bone-pose fallbacks (sit, eat, phone, fan, nod,
+ *   whistle, carrying, carried/meronta, sneak, dance, stunned), and additive NPC eye-contact!
+ * - Gracefully runs the articulated 2-segment procedural chibi animator when FBX is unavailable.
  */
 export class CharacterAnimator {
   private readonly rig: CharacterRig;
@@ -807,12 +1486,28 @@ export class CharacterAnimator {
   private lookPitchTarget = 0;
   private lookWeight = 0;
   private lookSpeed = 7.5;
+  private currentLookYaw = 0;
+  private currentLookPitch = 0;
+
+  // FBX AnimationMixer state
+  private activeFbxVisual: FbxVisualInstance | null = null;
+  private activeFbxAction: THREE.AnimationAction | null = null;
+  private activeFbxClipName: string | null = null;
+  private poseBlend = 0;
+  private sitFallbackBlend = 0;
 
   constructor(rig: CharacterRig, initialState: AnimationState = 'idle', phaseOffset = 0) {
     this.rig = rig;
     this.state = initialState;
     this.time = phaseOffset;
     this.syncEmoteProps();
+
+    if (rig.fbxController) {
+      rig.fbxController.onVisualSwapped = () => {
+        this.bindActiveFbxVisual(true);
+      };
+      this.bindActiveFbxVisual(true, phaseOffset);
+    }
   }
 
   public getState(): AnimationState {
@@ -827,6 +1522,9 @@ export class CharacterAnimator {
     if (this.state === next) return;
     this.state = next;
     this.syncEmoteProps();
+    if (this.rig.fbxController) {
+      this.transitionFbxClip(next, false);
+    }
   }
 
   public setHeadLookTarget(yawRad: number, pitchRad: number, weight: number, speed = 7.5): void {
@@ -871,9 +1569,253 @@ export class CharacterAnimator {
     return true;
   }
 
+  private getOrCreateAction(
+    visual: FbxVisualInstance,
+    binding: FbxClipBinding,
+  ): THREE.AnimationAction {
+    let action = visual.actions.get(binding.clip.name);
+    if (!action) {
+      action = visual.mixer.clipAction(binding.clip);
+      visual.actions.set(binding.clip.name, action);
+    }
+    action.setLoop(binding.loopOnce ? THREE.LoopOnce : THREE.LoopRepeat, binding.loopOnce ? 1 : Infinity);
+    action.clampWhenFinished = binding.loopOnce;
+    action.timeScale = binding.timeScale;
+    return action;
+  }
+
+  private bindActiveFbxVisual(immediate: boolean, initialPhaseOffset = 0): void {
+    const ctrl = this.rig.fbxController;
+    if (!ctrl) return;
+    const visual = ctrl.active;
+    if (this.activeFbxVisual === visual && !immediate) return;
+
+    this.activeFbxVisual = visual;
+    this.activeFbxAction = null;
+    this.activeFbxClipName = null;
+    this.transitionFbxClip(this.state, true, initialPhaseOffset);
+  }
+
+  private transitionFbxClip(
+    state: AnimationState,
+    immediate: boolean,
+    phaseOffset = 0,
+  ): void {
+    const ctrl = this.rig.fbxController;
+    if (!ctrl) return;
+    const visual = ctrl.active;
+    if (this.activeFbxVisual !== visual) {
+      this.activeFbxVisual = visual;
+      this.activeFbxAction = null;
+      this.activeFbxClipName = null;
+      immediate = true;
+    }
+
+    const binding = visual.clipMap[state] ?? visual.clipMap.idle;
+    if (!binding) return;
+
+    const nextAction = this.getOrCreateAction(visual, binding);
+
+    // Same clip already playing? Just update timeScale cleanly without restarting!
+    if (this.activeFbxAction === nextAction && this.activeFbxClipName === binding.clip.name) {
+      nextAction.timeScale = binding.timeScale;
+      return;
+    }
+
+    nextAction.enabled = true;
+    nextAction.reset();
+    nextAction.setEffectiveWeight(1);
+
+    // When spawning already seated, jump directly to seated end frame of SitDown!
+    if (immediate && state === 'sit' && binding.loopOnce) {
+      nextAction.time = Math.max(0, binding.clip.duration - 0.02);
+    } else if (immediate && phaseOffset > 0 && binding.clip.duration > 0.05 && !binding.loopOnce) {
+      nextAction.time = phaseOffset % binding.clip.duration;
+    }
+
+    nextAction.play();
+
+    if (!immediate && this.activeFbxAction && this.activeFbxAction !== nextAction) {
+      this.activeFbxAction.crossFadeTo(nextAction, FBX_CROSSFADE_SEC, false);
+    }
+
+    this.activeFbxAction = nextAction;
+    this.activeFbxClipName = binding.clip.name;
+  }
+
+  private updateFbx(clampedDt: number): void {
+    const ctrl = this.rig.fbxController;
+    if (!ctrl) return;
+    if (this.activeFbxVisual !== ctrl.active) {
+      this.bindActiveFbxVisual(true);
+    }
+    const visual = ctrl.active;
+    const bones = visual.bones;
+    const t = this.time;
+    const blend = 1 - Math.exp(-13 * clampedDt);
+
+    // 1. Advance AnimationMixer
+    visual.mixer.update(clampedDt);
+
+    // 2. Compute bodyPivot transform & smart procedural bone-pose overlays
+    let bodyY = 0;
+    let bodyRotX = 0;
+    let bodyRotY = 0;
+    let bodyRotZ = 0;
+
+    const sitBinding = visual.clipMap.sit;
+    const hasDedicatedSitClip = Boolean(sitBinding && /sit/i.test(sitBinding.clip.name));
+    const needsSitPoseFallback =
+      (this.state === 'sit' && !hasDedicatedSitClip) || (this.seated && this.state !== 'sit');
+
+    this.sitFallbackBlend = THREE.MathUtils.lerp(
+      this.sitFallbackBlend,
+      needsSitPoseFallback ? 1 : 0,
+      blend,
+    );
+
+    const needsActionOverlay =
+      this.state === 'sneak' ||
+      this.state === 'eat' ||
+      this.state === 'phone' ||
+      this.state === 'fan' ||
+      this.state === 'nod' ||
+      this.state === 'whistle' ||
+      this.state === 'carrying' ||
+      this.state === 'carried' ||
+      this.state === 'dance' ||
+      this.state === 'stunned';
+
+    this.poseBlend = THREE.MathUtils.lerp(this.poseBlend, needsActionOverlay ? 1 : 0, blend);
+    const pw = this.poseBlend;
+
+    if (this.state === 'sneak') {
+      bodyY = -0.055;
+      applyBoneEulerOffset(bones.torso, 0.24 * pw, 0, 0);
+      applyBoneEulerOffset(bones.head, -0.18 * pw, Math.sin(t * 3.2) * 0.16 * pw, 0);
+    } else if (this.state === 'eat') {
+      const chew = Math.sin(t * 6.8);
+      const scoop = (Math.sin(t * 3.4) + 1) * 0.5;
+      applyBoneEulerOffset(bones.torso, (0.06 + scoop * 0.04) * pw, 0, 0);
+      applyBoneEulerOffset(bones.head, (0.1 + chew * 0.06) * pw, 0, 0);
+      // Left hand holds plate in front of waist; right hand scoops food toward mouth
+      applyBoneEulerOffset(bones.leftUpperArm, 0.52 * pw, 0, -0.34 * pw);
+      applyBoneEulerOffset(bones.leftLowerArm, 0.95 * pw, 0, 0);
+      applyBoneEulerOffset(bones.rightUpperArm, (0.58 + scoop * 0.34) * pw, 0, (0.62 + scoop * 0.22) * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, (0.88 + scoop * 0.42) * pw, 0, 0.32 * pw);
+    } else if (this.state === 'phone') {
+      const nod = Math.sin(t * 3.8);
+      applyBoneEulerOffset(bones.head, (0.06 + nod * 0.07) * pw, -0.06 * pw, -0.05 * pw);
+      // Raise right hand with glowing smartphone right to ear/face
+      applyBoneEulerOffset(bones.rightUpperArm, 0.72 * pw, 0, 0.85 * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, 1.12 * pw, 0, 0.45 * pw);
+    } else if (this.state === 'fan') {
+      const wave = Math.sin(t * 13.0);
+      applyBoneEulerOffset(bones.head, -0.04 * pw, (0.06 + wave * 0.03) * pw, 0);
+      applyBoneEulerOffset(bones.rightUpperArm, 0.68 * pw, 0, 0.58 * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, 0.95 * pw, 0, (0.32 + wave * 0.34) * pw);
+    } else if (this.state === 'nod') {
+      const w = (Math.sin(t * 5.2) + 1) * 0.5;
+      applyBoneEulerOffset(bones.torso, (0.14 + w * 0.14) * pw, 0, 0);
+      applyBoneEulerOffset(bones.head, (0.12 + w * 0.22) * pw, 0, 0);
+      applyBoneEulerOffset(bones.leftUpperArm, 0.45 * pw, 0, -0.38 * pw);
+      applyBoneEulerOffset(bones.leftLowerArm, 0.8 * pw, 0, 0);
+      applyBoneEulerOffset(bones.rightUpperArm, 0.45 * pw, 0, 0.38 * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, 0.8 * pw, 0, 0);
+    } else if (this.state === 'whistle') {
+      const trill = Math.sin(t * 18.0);
+      applyBoneEulerOffset(bones.head, (-0.05 + trill * 0.025) * pw, 0.06 * pw, 0);
+      applyBoneEulerOffset(bones.leftUpperArm, 1.15 * pw, 0, -0.22 * pw);
+      applyBoneEulerOffset(bones.rightUpperArm, 0.74 * pw, 0, 0.84 * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, 1.12 * pw, 0, 0.44 * pw);
+    } else if (this.state === 'carrying') {
+      // Lift both arms slightly to shoulder-carry caught Penyusup cleanly
+      applyBoneEulerOffset(bones.torso, 0.08 * pw, 0, -0.05 * pw);
+      applyBoneEulerOffset(bones.leftUpperArm, 0.75 * pw, 0, -0.18 * pw);
+      applyBoneEulerOffset(bones.leftLowerArm, 0.55 * pw, 0, 0);
+      applyBoneEulerOffset(bones.rightUpperArm, 0.82 * pw, 0, 0.18 * pw);
+      applyBoneEulerOffset(bones.rightLowerArm, 0.55 * pw, 0, 0);
+    } else if (this.state === 'carried') {
+      // Hilarious horizontal kicking & flailing over WO's shoulder (Meronta!)
+      const flail = t * 19.5;
+      const kick = Math.sin(flail);
+      bodyY = 0.04 + Math.abs(Math.cos(flail * 0.5)) * 0.04;
+      bodyRotX = 1.48;
+      bodyRotZ = Math.sin(flail * 0.55) * 0.16;
+      applyBoneEulerOffset(bones.torso, (0.12 + Math.sin(flail * 0.7) * 0.16) * pw, 0, Math.cos(flail * 0.65) * 0.14 * pw);
+      applyBoneEulerOffset(bones.head, (-0.28 + Math.sin(flail * 0.8) * 0.2) * pw, Math.sin(flail * 0.5) * 0.3 * pw, 0);
+      applyBoneEulerOffset(bones.leftUpperLeg, (-0.3 + kick * 0.65) * pw, 0, 0);
+      applyBoneEulerOffset(bones.leftLowerLeg, (0.45 + Math.max(0, kick) * 0.75) * pw, 0, 0);
+      applyBoneEulerOffset(bones.rightUpperLeg, (-0.3 - kick * 0.65) * pw, 0, 0);
+      applyBoneEulerOffset(bones.rightLowerLeg, (0.45 + Math.max(0, -kick) * 0.75) * pw, 0, 0);
+      applyBoneEulerOffset(bones.leftUpperArm, (1.05 + kick * 0.45) * pw, 0, -0.35 * pw);
+      applyBoneEulerOffset(bones.rightUpperArm, (1.05 - kick * 0.45) * pw, 0, 0.35 * pw);
+    } else if (this.state === 'dance') {
+      const beat = t * 11.5;
+      const bounce = Math.abs(Math.sin(beat));
+      const sway = Math.sin(beat * 0.5);
+      bodyY = bounce * 0.09;
+      bodyRotY = sway * 0.24;
+      applyBoneEulerOffset(bones.torso, 0, sway * 0.18 * pw, sway * 0.12 * pw);
+      applyBoneEulerOffset(bones.head, bounce * 0.08 * pw, -sway * 0.14 * pw, sway * 0.1 * pw);
+    } else if (this.state === 'stunned') {
+      const wob = t * 8.5;
+      bodyY = -0.02 + Math.sin(wob * 0.5) * 0.015;
+      applyBoneEulerOffset(bones.torso, -0.08 * pw, 0, Math.cos(wob * 0.75) * 0.16 * pw);
+      applyBoneEulerOffset(bones.head, -0.14 * pw, Math.sin(wob * 0.9) * 0.28 * pw, Math.cos(wob * 0.9) * 0.14 * pw);
+    }
+
+    // Smart Seated Pose Fallback (when chair-sitting while eating/phoning/nodding or lacking Sit clip)
+    if (this.sitFallbackBlend > 0.01) {
+      const sw = this.sitFallbackBlend;
+      bodyY = THREE.MathUtils.lerp(bodyY, -0.14, sw);
+      applyBoneEulerOffset(bones.leftUpperLeg, -1.25 * sw, 0, 0);
+      applyBoneEulerOffset(bones.rightUpperLeg, -1.25 * sw, 0, 0);
+      applyBoneEulerOffset(bones.leftLowerLeg, 1.32 * sw, 0, 0);
+      applyBoneEulerOffset(bones.rightLowerLeg, 1.32 * sw, 0, 0);
+    }
+
+    // 3. Smooth "Act Normal" additive NPC Eye-Contact Head Tracking AFTER mixer.update(dt)!
+    const headBlend =
+      this.lookWeight > 0.01 ? 1 - Math.exp(-this.lookSpeed * clampedDt) : blend;
+    const goalYaw = this.lookWeight > 0.01 ? this.lookYawTarget * this.lookWeight : 0;
+    const goalPitch = this.lookWeight > 0.01 ? this.lookPitchTarget * this.lookWeight : 0;
+    this.currentLookYaw = THREE.MathUtils.lerp(this.currentLookYaw, goalYaw, headBlend);
+    this.currentLookPitch = THREE.MathUtils.lerp(this.currentLookPitch, goalPitch, headBlend);
+
+    if (Math.abs(this.currentLookYaw) > 0.002 || Math.abs(this.currentLookPitch) > 0.002) {
+      const clampedYaw = THREE.MathUtils.clamp(this.currentLookYaw, -0.95, 0.95);
+      const clampedPitch = THREE.MathUtils.clamp(this.currentLookPitch, -0.35, 0.35);
+      applyBoneEulerOffset(bones.neck, clampedPitch * 0.3, clampedYaw * 0.3, 0);
+      applyBoneEulerOffset(bones.head, clampedPitch * 0.7, clampedYaw * 0.7, 0);
+    }
+
+    // 4. Smooth bodyPivot transforms
+    const { bodyPivot } = this.rig;
+    bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, bodyY, blend);
+    bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, bodyRotX, blend);
+    bodyPivot.rotation.y = THREE.MathUtils.lerp(bodyPivot.rotation.y, bodyRotY, blend);
+    bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, bodyRotZ, blend);
+
+    // 5. Golden Jail Key Ring physical jingle on WO's rear-right belt!
+    if (this.rig.keyRingMesh && this.rig.keyRingMesh.visible) {
+      const moving = this.state === 'walk' || this.state === 'panic' || this.state === 'carrying';
+      this.rig.keyRingMesh.rotation.z =
+        Math.sin(t * (moving ? 10.5 : 2.2)) * (moving ? 0.22 : 0.05);
+      this.rig.keyRingMesh.rotation.x =
+        Math.cos(t * (moving ? 8.5 : 1.8)) * (moving ? 0.14 : 0.03);
+    }
+  }
+
   public update(dt: number): void {
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.time += clampedDt;
+
+    if (this.rig.fbxController) {
+      this.updateFbx(clampedDt);
+      return;
+    }
+
     const t = this.time;
     const blend = 1 - Math.exp(-13 * clampedDt);
 
@@ -1323,10 +2265,14 @@ export function createWeddingCouple(): WeddingCoupleHandle {
   groom.root.rotation.y = 0.08;
   const peci = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.2, 0.48, 3, 0.06), peciMat);
   peci.position.set(0, 0.55, -0.02);
+  peci.castShadow = false;
+  peci.receiveShadow = false;
   groom.head.add(peci);
   const garland = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.028, 8, 14), jasmineMat);
   garland.position.set(0, 0.42, 0.14);
   garland.rotation.x = 0.75;
+  garland.castShadow = false;
+  garland.receiveShadow = false;
   groom.torso.add(garland);
 
   const bride = createCharacter('ibu_kepo', { displayName: 'Rina (Bride)' });
@@ -1335,9 +2281,13 @@ export function createWeddingCouple(): WeddingCoupleHandle {
   const crown = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.034, 8, 16, Math.PI), goldMat);
   crown.position.set(0, 0.54, 0.08);
   crown.rotation.x = -0.2;
+  crown.castShadow = false;
+  crown.receiveShadow = false;
   bride.head.add(crown);
   const spire = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 6), goldMat);
   spire.position.set(0, 0.73, 0.08);
+  spire.castShadow = false;
+  spire.receiveShadow = false;
   bride.head.add(spire);
 
   const groomAnim = new CharacterAnimator(groom, 'pose', 0);

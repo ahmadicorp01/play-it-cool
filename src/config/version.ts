@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.4.0-beta';
+export const APP_VERSION = 'v1.5.0-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,28 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Upgrade Karakter 3D Animasi FBX, Batik Prosedural & Socket Tulang',
+    titleEn: 'Animated FBX Character Upgrade, Procedural Batik & Bone Sockets',
+    itemsId: [
+      'Upgrade seluruh karakter (Budi, Staff WO, Kru Katering, Ibu Kepo & Tamu) ke model 3D rigged & animasi Quaternius FBX dengan normalisasi tinggi 1,55m & material matte vinyl.',
+      'Proyeksi UV silindris prosedural untuk motif Batik Tamu, Kebaya Sage Ibu Kepo, & Kain Jarik langsung di atas mesh FBX, lengkap dengan re-tint warna Mabar Identity Swap.',
+      'Preloader FBX satu kali di layar pembuka dengan fallback otomatis ke karakter prosedural jika aset gagal dimuat.',
+      'Socket gameplay terpasang langsung ke tulang skeleton asli: piring/minuman di tangan kanan, kunci sabuk emas di pinggul belakang WO, gendongan di pundak, Name Tag di dada, & tatapan kepala NPC.',
+      'AnimationMixer dengan crossfade halus 0,18d, penghapusan root-motion horizontal, & fallback pose tulang pintar untuk duduk kursi, meronta, makan, telepon, kipas, dan menunduk.',
+      'Ganti kostum DisguiseSystem (Batik Tamu <-> Kru Katering <-> Jas Staf WO) langsung di tempat tanpa memutus kamera, barang bawaan, atau sinkronisasi Supabase Realtime.',
+    ],
+    itemsEn: [
+      'Upgraded all characters (Budi, Staff WO, Catering Crew, Ibu Kepo & Guests) to rigged & animated Quaternius FBX models normalized to 1.55m with smooth matte vinyl materials.',
+      'Procedural cylindrical UV projection for Guest Batik, Sage-Green Kebaya, and Batik Skirt textures directly onto FBX meshes, with live Mabar Identity Swap palette re-tinting.',
+      'One-time startup FBX preloader with sleek loading bar and automatic fallback to the procedural character builder.',
+      'Real skeleton bone sockets for held props (right hand), gleaming golden WO belt key (rear-right hips), shoulder carry, chest Name Tag badge, and additive NPC eye-contact head tracking.',
+      'AnimationMixer with 0.18s crossfades, horizontal root-motion stripping, and smart procedural bone-pose overlays for chair sitting, Meronta struggle, eating, phone, fan, and nodding.',
+      'Seamless live DisguiseSystem outfit swapping (Batik Tamu <-> Kru Katering <-> Staff WO) preserving camera, held items, and Supabase Realtime sync.',
+    ],
+  },
+  {
+    version: 'v1.4.0-beta',
     date: 'Desember 2026',
     titleId: 'Multiplayer Balancing, Anti-Camping & Fase Tutup Mata WO',
     titleEn: 'Multiplayer Balancing, Anti-Camping & WO Blind Phases',

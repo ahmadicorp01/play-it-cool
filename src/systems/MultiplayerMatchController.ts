@@ -1412,6 +1412,10 @@ export class MultiplayerMatchController {
     return this.localSeatedChair !== null;
   }
 
+  public getLocalSeatedFaceRotY(): number | null {
+    return this.localSeatedChair ? this.localSeatedChair.faceRotY : null;
+  }
+
   public getLocalCarriedLoot(): ItemType {
     return this.localCarriedLoot;
   }

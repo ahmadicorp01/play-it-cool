@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.5.0-beta';
+export const APP_VERSION = 'v1.5.1-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,22 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Perbaikan Animasi Emote FBX, Posisi Duduk Kursi & Shading Halus',
+    titleEn: 'FBX Emote Animation Fix, Calibrated Chair Sitting & Smooth Shading',
+    itemsId: [
+      'Menghapus seluruh rotasi tulang prosedural pada punggung/lengan/kaki sehingga Emote 1–4 (Angguk, Telepon, Pose, Kipas) dan aksi NPC tidak lagi terlipat atau berputar liar — kini murni memakai clip bawaan FBX.',
+      'Kalibrasi posisi duduk kursi (tinggi Y +0,38m & maju +0,14m di depan sandaran) dengan animasi SitDown yang terkunci rapi untuk NPC tamu, layar Main Menu, maupun pemain saat menekan DUDUK.',
+      'Menghaluskan vertex normal & shading kulit karakter FBX agar terasa lembut bergaya mainan (tanpa facet kotak kasar), serta menaikkan resolusi tekstur Batik & Kebaya ke 1024×1024.',
+    ],
+    itemsEn: [
+      'Removed all procedural spine/arm/leg bone rotation overlays so Emotes 1–4 (Nod, Phone, Pose, Fan) and NPC actions never fold or spin — now driven purely by native embedded FBX clips.',
+      'Calibrated chair sitting height (+0.38m Y) and forward offset (+0.14m clear of backrest) with LoopOnce+Clamp SitDown for ambient NPCs, Main Menu guests, and player DUDUK.',
+      'Smoothed skinned FBX vertex normals and softened matte skin shading for a cozy toy-like look, and upgraded procedural Batik & Kebaya textures to crisp 1024×1024 resolution.',
+    ],
+  },
+  {
+    version: 'v1.5.0-beta',
     date: 'Desember 2026',
     titleId: 'Upgrade Karakter 3D Animasi FBX, Batik Prosedural & Socket Tulang',
     titleEn: 'Animated FBX Character Upgrade, Procedural Batik & Bone Sockets',

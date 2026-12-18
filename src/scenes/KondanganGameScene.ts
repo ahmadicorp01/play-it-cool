@@ -4589,7 +4589,7 @@ export class KondanganGameScene {
     if (isCarried) {
       // Rotation already synced to carrier above
     } else if (isSeated) {
-      this.playerRotY = Math.PI;
+      this.playerRotY = this.mpController.getLocalSeatedFaceRotY() ?? Math.PI;
     } else if (this.cameraController.getMode() === 'fps') {
       this.playerRotY = camYaw;
     } else if (isMoving) {

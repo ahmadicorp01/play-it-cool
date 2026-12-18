@@ -129,7 +129,8 @@ export function getBudiBatikTexture(): THREE.CanvasTexture {
   if (cached) return cached;
 
   const size = 512;
-  const { canvas, ctx } = createCanvas(size);
+  const { canvas, ctx } = createCanvas(1024);
+  ctx.scale(2, 2);
 
   // Rich warm sogan brown base
   ctx.fillStyle = '#7e5436';
@@ -298,7 +299,8 @@ export function getIbuKebayaTexture(): THREE.CanvasTexture {
   if (cached) return cached;
 
   const size = 512;
-  const { canvas, ctx } = createCanvas(size);
+  const { canvas, ctx } = createCanvas(1024);
+  ctx.scale(2, 2);
 
   // Soft pastel sage green base
   const grad = ctx.createLinearGradient(0, 0, 0, size);
@@ -388,7 +390,8 @@ export function getIbuBatikSkirtTexture(): THREE.CanvasTexture {
   if (cached) return cached;
 
   const size = 512;
-  const { canvas, ctx } = createCanvas(size);
+  const { canvas, ctx } = createCanvas(1024);
+  ctx.scale(2, 2);
 
   // Warm terracotta-brown base matching CHAR_IBU.jpeg
   ctx.fillStyle = '#b47256';
@@ -474,7 +477,8 @@ export function getGuestBatikTexture(variantIndex = 0): THREE.CanvasTexture {
 
   const pal = palettes[idx];
   const size = 512;
-  const { canvas, ctx } = createCanvas(size);
+  const { canvas, ctx } = createCanvas(1024);
+  ctx.scale(2, 2);
 
   ctx.fillStyle = pal.base;
   ctx.fillRect(0, 0, size, size);

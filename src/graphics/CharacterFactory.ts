@@ -669,19 +669,27 @@ function findMatchingClip(
   return null;
 }
 
+const loggedClipMapModels = new Set<CharacterModelId>();
+
 function buildFbxClipMap(
   clips: readonly THREE.AnimationClip[],
+  modelId: CharacterModelId,
 ): Partial<Record<AnimationState, FbxClipBinding>> {
   const idleClip = findMatchingClip(clips, ['idle', 'breath', 'stand']) ?? clips[0] ?? null;
   const walkClip = findMatchingClip(clips, ['walk'], ['carry']) ?? idleClip;
   const runClip = findMatchingClip(clips, ['run', 'sprint', 'jog'], ['carry']) ?? walkClip;
   const carryWalkClip = findMatchingClip(clips, ['walk_carry', 'run_carry', 'carry']) ?? walkClip;
   const sitClip = findMatchingClip(clips, ['sitdown', 'sit']);
-  const victoryClip = findMatchingClip(clips, ['victory', 'wave', 'cheer', 'interact']) ?? idleClip;
-  const jumpClip = findMatchingClip(clips, ['jump', 'victory']) ?? idleClip;
-  const hitClip = findMatchingClip(clips, ['recievehit', 'receivehit', 'hit', 'jump']) ?? idleClip;
-  const defeatClip = findMatchingClip(clips, ['defeat', 'recievehit', 'receivehit']) ?? idleClip;
-  const pointClip = findMatchingClip(clips, ['whistle', 'shoot_onehanded', 'interact']) ?? idleClip;
+  const yesClip = findMatchingClip(clips, ['yes', 'wave']) ?? idleClip;
+  const interactClip = findMatchingClip(clips, ['interact']) ?? idleClip;
+  const eatClip = findMatchingClip(clips, ['interact', 'pickup']) ?? idleClip;
+  const poseClip = findMatchingClip(clips, ['victory', 'wave', 'cheer']) ?? idleClip;
+  const waveClip = findMatchingClip(clips, ['wave']);
+  const fanClip = waveClip ?? findMatchingClip(clips, ['no']) ?? idleClip;
+  const danceClip = findMatchingClip(clips, ['jump', 'victory', 'wave']) ?? idleClip;
+  const carriedClip = findMatchingClip(clips, ['defeat', 'jump']) ?? idleClip;
+  const stunnedClip = findMatchingClip(clips, ['recievehit', 'receivehit', 'defeat']) ?? idleClip;
+  const whistleClip = findMatchingClip(clips, ['whistle', 'shoot_onehanded', 'interact']) ?? idleClip;
 
   const map: Partial<Record<AnimationState, FbxClipBinding>> = {};
   const bind = (
@@ -696,19 +704,39 @@ function buildFbxClipMap(
   bind('idle', idleClip, false, 1.0);
   bind('walk', walkClip, false, 1.08);
   bind('sneak', walkClip, false, 0.72);
-  bind('panic', runClip, false, 1.18);
+  bind('panic', runClip, false, 1.15);
   bind('carrying', carryWalkClip, false, 0.96);
   if (sitClip) bind('sit', sitClip, true, 1.0);
   else bind('sit', idleClip, false, 1.0);
-  bind('pose', victoryClip, false, 0.8);
-  bind('dance', jumpClip ?? victoryClip, false, 1.18);
-  bind('eat', idleClip, false, 1.0);
-  bind('phone', idleClip, false, 1.0);
-  bind('fan', idleClip, false, 1.0);
-  bind('nod', idleClip, false, 1.0);
-  bind('whistle', pointClip, false, 0.9);
-  bind('carried', hitClip, false, 1.35);
-  bind('stunned', defeatClip, false, 0.85);
+  bind('nod', yesClip, false, 1.0);
+  bind('phone', interactClip, false, 1.0);
+  bind('pose', poseClip, false, 0.85);
+  bind('fan', fanClip, false, waveClip ? 1.4 : 1.0);
+  bind('eat', eatClip, false, eatClip && /pickup/i.test(eatClip.name) ? 0.85 : 1.0);
+  bind('dance', danceClip, false, 1.2);
+  bind('whistle', whistleClip, false, 0.85);
+  bind('carried', carriedClip, false, 1.15);
+  bind('stunned', stunnedClip, false, 0.9);
+
+  if (
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('debug') === '1' &&
+    !loggedClipMapModels.has(modelId)
+  ) {
+    loggedClipMapModels.add(modelId);
+    const rows = (Object.keys(map) as AnimationState[]).map((st) => {
+      const b = map[st]!;
+      return {
+        state: st,
+        clip: b.clip.name,
+        loop: b.loopOnce ? 'LoopOnce+Clamp' : 'LoopRepeat',
+        timeScale: b.timeScale,
+      };
+    });
+    console.groupCollapsed(`[CharacterFactory] Final FBX Clip Mapping Table (${modelId})`);
+    console.table(rows);
+    console.groupEnd();
+  }
 
   return map;
 }
@@ -951,7 +979,7 @@ function buildFbxVisualInstance(
   }
 
   const mixer = new THREE.AnimationMixer(modelRoot);
-  const clipMap = buildFbxClipMap(template.clips);
+  const clipMap = buildFbxClipMap(template.clips, modelId);
   const actions = new Map<string, THREE.AnimationAction>();
 
   return {
@@ -1043,13 +1071,14 @@ function tryCreateFbxCharacter(
   carrySocket.name = 'wo_carry_socket';
 
   const emoteProps = getEmoteProps();
+  // Mount phone & fan cleanly near the head/ear so Emotes 2 & 4 read clearly with zero twisted arm bones!
   emoteProps.phone.visible = false;
-  emoteProps.phone.position.set(0.01, 0.05, 0.04);
-  emoteProps.phone.rotation.set(-0.35, 0.25, 0.12);
+  emoteProps.phone.position.set(-0.24, 0.21, 0.14);
+  emoteProps.phone.rotation.set(-0.18, 0.42, 0.22);
 
   emoteProps.fan.visible = false;
-  emoteProps.fan.position.set(0.01, 0.06, 0.04);
-  emoteProps.fan.rotation.set(0.25, 0.15, 0.1);
+  emoteProps.fan.position.set(-0.23, 0.15, 0.24);
+  emoteProps.fan.rotation.set(0.22, 0.28, 0.12);
 
   emoteProps.plate.visible = false;
   emoteProps.plate.position.set(0, 0.03, 0.06);
@@ -1061,8 +1090,8 @@ function tryCreateFbxCharacter(
 
   const mountSocketsToVisual = (visual: FbxVisualInstance) => {
     visual.torsoAnchor.add(torso);
-    visual.headAnchor.add(head);
-    visual.rightHandAnchor.add(heldItemSocket, emoteProps.phone, emoteProps.fan);
+    visual.headAnchor.add(head, emoteProps.phone, emoteProps.fan);
+    visual.rightHandAnchor.add(heldItemSocket);
     visual.leftHandAnchor.add(emoteProps.plate);
     visual.carryAnchor.add(carrySocket);
     if (keyRingMesh) {
@@ -1452,27 +1481,18 @@ function createProceduralCharacter(
 }
 
 const FBX_CROSSFADE_SEC = 0.18;
-const SCRATCH_EULER = new THREE.Euler(0, 0, 0, 'XYZ');
+// Calibrated seated offset for Quaternius FBX SitDown on 0.44m white wedding chairs:
+// Raises thighs cleanly onto the cushion surface and shifts back +0.14m clear of the backrest.
+const FBX_SEATED_OFFSET_Y = 0.38;
+const FBX_SEATED_OFFSET_Z = 0.14;
+const HEAD_UP_AXIS = new THREE.Vector3(0, 1, 0);
 const SCRATCH_QUAT = new THREE.Quaternion();
-
-function applyBoneEulerOffset(
-  bone: THREE.Bone | null,
-  rx: number,
-  ry: number,
-  rz: number,
-): void {
-  if (!bone) return;
-  if (Math.abs(rx) < 0.0005 && Math.abs(ry) < 0.0005 && Math.abs(rz) < 0.0005) return;
-  SCRATCH_EULER.set(rx, ry, rz, 'XYZ');
-  SCRATCH_QUAT.setFromEuler(SCRATCH_EULER);
-  bone.quaternion.multiply(SCRATCH_QUAT);
-}
 
 /**
  * Smooth Hybrid Character Animator:
- * - Drives Quaternius FBX skeletons via THREE.AnimationMixer with 0.18s smooth crossfades,
- *   root-motion-safe clips, smart procedural bone-pose fallbacks (sit, eat, phone, fan, nod,
- *   whistle, carrying, carried/meronta, sneak, dance, stunned), and additive NPC eye-contact!
+ * - Drives Quaternius FBX skeletons purely through native embedded THREE.AnimationMixer clips
+ *   with 0.18s smooth crossfades, calibrated chair-sitting offsets, and safe <=0.25 rad head yaw!
+ *   (Zero procedural spine/arm/leg bone overlays so limbs NEVER twist or fold.)
  * - Gracefully runs the articulated 2-segment procedural chibi animator when FBX is unavailable.
  */
 export class CharacterAnimator {
@@ -1487,14 +1507,12 @@ export class CharacterAnimator {
   private lookWeight = 0;
   private lookSpeed = 7.5;
   private currentLookYaw = 0;
-  private currentLookPitch = 0;
 
   // FBX AnimationMixer state
   private activeFbxVisual: FbxVisualInstance | null = null;
   private activeFbxAction: THREE.AnimationAction | null = null;
   private activeFbxClipName: string | null = null;
-  private poseBlend = 0;
-  private sitFallbackBlend = 0;
+  private hasUpdatedOnce = false;
 
   constructor(rig: CharacterRig, initialState: AnimationState = 'idle', phaseOffset = 0) {
     this.rig = rig;
@@ -1514,8 +1532,24 @@ export class CharacterAnimator {
     return this.state;
   }
 
+  private getEffectiveFbxState(): AnimationState {
+    if (this.seated || this.state === 'sit') return 'sit';
+    return this.state;
+  }
+
   public setSeated(seated: boolean): void {
+    if (this.seated === seated) return;
     this.seated = seated;
+    if (this.rig.fbxController) {
+      const target = this.getEffectiveFbxState();
+      // If initialized already seated before first frame, snap to seated end frame & seat offset cleanly
+      const snapImmediate = seated && !this.hasUpdatedOnce;
+      this.transitionFbxClip(target, snapImmediate);
+      if (snapImmediate) {
+        this.rig.bodyPivot.position.y = FBX_SEATED_OFFSET_Y;
+        this.rig.bodyPivot.position.z = FBX_SEATED_OFFSET_Z;
+      }
+    }
   }
 
   public setState(next: AnimationState): void {
@@ -1523,7 +1557,7 @@ export class CharacterAnimator {
     this.state = next;
     this.syncEmoteProps();
     if (this.rig.fbxController) {
-      this.transitionFbxClip(next, false);
+      this.transitionFbxClip(this.getEffectiveFbxState(), false);
     }
   }
 
@@ -1593,7 +1627,7 @@ export class CharacterAnimator {
     this.activeFbxVisual = visual;
     this.activeFbxAction = null;
     this.activeFbxClipName = null;
-    this.transitionFbxClip(this.state, true, initialPhaseOffset);
+    this.transitionFbxClip(this.getEffectiveFbxState(), true, initialPhaseOffset);
   }
 
   private transitionFbxClip(
@@ -1654,145 +1688,67 @@ export class CharacterAnimator {
     const t = this.time;
     const blend = 1 - Math.exp(-13 * clampedDt);
 
-    // 1. Advance AnimationMixer
+    // 1. Advance native embedded Quaternius FBX AnimationMixer
     visual.mixer.update(clampedDt);
 
-    // 2. Compute bodyPivot transform & smart procedural bone-pose overlays
+    // 2. Whole-container root motion ONLY (ZERO manual spine/arm/leg bone rotations!)
     let bodyY = 0;
+    let bodyZ = 0;
     let bodyRotX = 0;
     let bodyRotY = 0;
     let bodyRotZ = 0;
 
-    const sitBinding = visual.clipMap.sit;
-    const hasDedicatedSitClip = Boolean(sitBinding && /sit/i.test(sitBinding.clip.name));
-    const needsSitPoseFallback =
-      (this.state === 'sit' && !hasDedicatedSitClip) || (this.seated && this.state !== 'sit');
-
-    this.sitFallbackBlend = THREE.MathUtils.lerp(
-      this.sitFallbackBlend,
-      needsSitPoseFallback ? 1 : 0,
-      blend,
-    );
-
-    const needsActionOverlay =
-      this.state === 'sneak' ||
-      this.state === 'eat' ||
-      this.state === 'phone' ||
-      this.state === 'fan' ||
-      this.state === 'nod' ||
-      this.state === 'whistle' ||
-      this.state === 'carrying' ||
-      this.state === 'carried' ||
-      this.state === 'dance' ||
-      this.state === 'stunned';
-
-    this.poseBlend = THREE.MathUtils.lerp(this.poseBlend, needsActionOverlay ? 1 : 0, blend);
-    const pw = this.poseBlend;
-
-    if (this.state === 'sneak') {
-      bodyY = -0.055;
-      applyBoneEulerOffset(bones.torso, 0.24 * pw, 0, 0);
-      applyBoneEulerOffset(bones.head, -0.18 * pw, Math.sin(t * 3.2) * 0.16 * pw, 0);
-    } else if (this.state === 'eat') {
-      const chew = Math.sin(t * 6.8);
-      const scoop = (Math.sin(t * 3.4) + 1) * 0.5;
-      applyBoneEulerOffset(bones.torso, (0.06 + scoop * 0.04) * pw, 0, 0);
-      applyBoneEulerOffset(bones.head, (0.1 + chew * 0.06) * pw, 0, 0);
-      // Left hand holds plate in front of waist; right hand scoops food toward mouth
-      applyBoneEulerOffset(bones.leftUpperArm, 0.52 * pw, 0, -0.34 * pw);
-      applyBoneEulerOffset(bones.leftLowerArm, 0.95 * pw, 0, 0);
-      applyBoneEulerOffset(bones.rightUpperArm, (0.58 + scoop * 0.34) * pw, 0, (0.62 + scoop * 0.22) * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, (0.88 + scoop * 0.42) * pw, 0, 0.32 * pw);
-    } else if (this.state === 'phone') {
-      const nod = Math.sin(t * 3.8);
-      applyBoneEulerOffset(bones.head, (0.06 + nod * 0.07) * pw, -0.06 * pw, -0.05 * pw);
-      // Raise right hand with glowing smartphone right to ear/face
-      applyBoneEulerOffset(bones.rightUpperArm, 0.72 * pw, 0, 0.85 * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, 1.12 * pw, 0, 0.45 * pw);
-    } else if (this.state === 'fan') {
-      const wave = Math.sin(t * 13.0);
-      applyBoneEulerOffset(bones.head, -0.04 * pw, (0.06 + wave * 0.03) * pw, 0);
-      applyBoneEulerOffset(bones.rightUpperArm, 0.68 * pw, 0, 0.58 * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, 0.95 * pw, 0, (0.32 + wave * 0.34) * pw);
+    const isSeatedNow = this.seated || this.state === 'sit';
+    if (isSeatedNow) {
+      // Calibrated seat height & forward offset so thighs rest ON TOP of the 0.44m chair cushion
+      // and the back sits neatly in front of the backrest without clipping.
+      bodyY = FBX_SEATED_OFFSET_Y;
+      bodyZ = FBX_SEATED_OFFSET_Z;
+    } else if (this.state === 'sneak') {
+      bodyY = -0.04;
     } else if (this.state === 'nod') {
-      const w = (Math.sin(t * 5.2) + 1) * 0.5;
-      applyBoneEulerOffset(bones.torso, (0.14 + w * 0.14) * pw, 0, 0);
-      applyBoneEulerOffset(bones.head, (0.12 + w * 0.22) * pw, 0, 0);
-      applyBoneEulerOffset(bones.leftUpperArm, 0.45 * pw, 0, -0.38 * pw);
-      applyBoneEulerOffset(bones.leftLowerArm, 0.8 * pw, 0, 0);
-      applyBoneEulerOffset(bones.rightUpperArm, 0.45 * pw, 0, 0.38 * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, 0.8 * pw, 0, 0);
-    } else if (this.state === 'whistle') {
-      const trill = Math.sin(t * 18.0);
-      applyBoneEulerOffset(bones.head, (-0.05 + trill * 0.025) * pw, 0.06 * pw, 0);
-      applyBoneEulerOffset(bones.leftUpperArm, 1.15 * pw, 0, -0.22 * pw);
-      applyBoneEulerOffset(bones.rightUpperArm, 0.74 * pw, 0, 0.84 * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, 1.12 * pw, 0, 0.44 * pw);
-    } else if (this.state === 'carrying') {
-      // Lift both arms slightly to shoulder-carry caught Penyusup cleanly
-      applyBoneEulerOffset(bones.torso, 0.08 * pw, 0, -0.05 * pw);
-      applyBoneEulerOffset(bones.leftUpperArm, 0.75 * pw, 0, -0.18 * pw);
-      applyBoneEulerOffset(bones.leftLowerArm, 0.55 * pw, 0, 0);
-      applyBoneEulerOffset(bones.rightUpperArm, 0.82 * pw, 0, 0.18 * pw);
-      applyBoneEulerOffset(bones.rightLowerArm, 0.55 * pw, 0, 0);
+      // Gentle polite whole-body bob (fallback when no dedicated Yes/Wave clip exists)
+      const w = (Math.sin(t * 5.0) + 1) * 0.5;
+      bodyY = -w * 0.02;
+      bodyRotX = w * 0.08;
     } else if (this.state === 'carried') {
-      // Hilarious horizontal kicking & flailing over WO's shoulder (Meronta!)
-      const flail = t * 19.5;
-      const kick = Math.sin(flail);
-      bodyY = 0.04 + Math.abs(Math.cos(flail * 0.5)) * 0.04;
-      bodyRotX = 1.48;
-      bodyRotZ = Math.sin(flail * 0.55) * 0.16;
-      applyBoneEulerOffset(bones.torso, (0.12 + Math.sin(flail * 0.7) * 0.16) * pw, 0, Math.cos(flail * 0.65) * 0.14 * pw);
-      applyBoneEulerOffset(bones.head, (-0.28 + Math.sin(flail * 0.8) * 0.2) * pw, Math.sin(flail * 0.5) * 0.3 * pw, 0);
-      applyBoneEulerOffset(bones.leftUpperLeg, (-0.3 + kick * 0.65) * pw, 0, 0);
-      applyBoneEulerOffset(bones.leftLowerLeg, (0.45 + Math.max(0, kick) * 0.75) * pw, 0, 0);
-      applyBoneEulerOffset(bones.rightUpperLeg, (-0.3 - kick * 0.65) * pw, 0, 0);
-      applyBoneEulerOffset(bones.rightLowerLeg, (0.45 + Math.max(0, -kick) * 0.75) * pw, 0, 0);
-      applyBoneEulerOffset(bones.leftUpperArm, (1.05 + kick * 0.45) * pw, 0, -0.35 * pw);
-      applyBoneEulerOffset(bones.rightUpperArm, (1.05 - kick * 0.45) * pw, 0, 0.35 * pw);
+      // Gently oscillate the whole carried container horizontally over WO's shoulder (NO spine twisting!)
+      const flail = t * 14.0;
+      bodyY = 0.04 + Math.abs(Math.cos(flail * 0.5)) * 0.035;
+      bodyRotX = 1.42;
+      bodyRotZ = Math.sin(flail * 0.6) * 0.14;
     } else if (this.state === 'dance') {
-      const beat = t * 11.5;
-      const bounce = Math.abs(Math.sin(beat));
-      const sway = Math.sin(beat * 0.5);
-      bodyY = bounce * 0.09;
-      bodyRotY = sway * 0.24;
-      applyBoneEulerOffset(bones.torso, 0, sway * 0.18 * pw, sway * 0.12 * pw);
-      applyBoneEulerOffset(bones.head, bounce * 0.08 * pw, -sway * 0.14 * pw, sway * 0.1 * pw);
+      const beat = t * 11.0;
+      bodyY = Math.abs(Math.sin(beat)) * 0.08;
+      bodyRotY = Math.sin(beat * 0.5) * 0.22;
     } else if (this.state === 'stunned') {
-      const wob = t * 8.5;
-      bodyY = -0.02 + Math.sin(wob * 0.5) * 0.015;
-      applyBoneEulerOffset(bones.torso, -0.08 * pw, 0, Math.cos(wob * 0.75) * 0.16 * pw);
-      applyBoneEulerOffset(bones.head, -0.14 * pw, Math.sin(wob * 0.9) * 0.28 * pw, Math.cos(wob * 0.9) * 0.14 * pw);
+      bodyRotZ = Math.sin(t * 7.5) * 0.08;
     }
 
-    // Smart Seated Pose Fallback (when chair-sitting while eating/phoning/nodding or lacking Sit clip)
-    if (this.sitFallbackBlend > 0.01) {
-      const sw = this.sitFallbackBlend;
-      bodyY = THREE.MathUtils.lerp(bodyY, -0.14, sw);
-      applyBoneEulerOffset(bones.leftUpperLeg, -1.25 * sw, 0, 0);
-      applyBoneEulerOffset(bones.rightUpperLeg, -1.25 * sw, 0, 0);
-      applyBoneEulerOffset(bones.leftLowerLeg, 1.32 * sw, 0, 0);
-      applyBoneEulerOffset(bones.rightLowerLeg, 1.32 * sw, 0, 0);
+    // Animate floating fan & phone props smoothly without touching any arm bones
+    if (this.state === 'fan' && this.rig.emoteProps.fan.visible) {
+      this.rig.emoteProps.fan.rotation.z = 0.12 + Math.sin(t * 13.0) * 0.36;
+    }
+    if (this.state === 'phone' && this.rig.emoteProps.phone.visible) {
+      this.rig.emoteProps.phone.position.y = 0.21 + Math.sin(t * 3.6) * 0.012;
     }
 
-    // 3. Smooth "Act Normal" additive NPC Eye-Contact Head Tracking AFTER mixer.update(dt)!
+    // 3. Safe subtle NPC eye-contact head tracking (Head bone ONLY, world-up Y axis, clamped <= 0.25 rad!)
     const headBlend =
       this.lookWeight > 0.01 ? 1 - Math.exp(-this.lookSpeed * clampedDt) : blend;
     const goalYaw = this.lookWeight > 0.01 ? this.lookYawTarget * this.lookWeight : 0;
-    const goalPitch = this.lookWeight > 0.01 ? this.lookPitchTarget * this.lookWeight : 0;
     this.currentLookYaw = THREE.MathUtils.lerp(this.currentLookYaw, goalYaw, headBlend);
-    this.currentLookPitch = THREE.MathUtils.lerp(this.currentLookPitch, goalPitch, headBlend);
 
-    if (Math.abs(this.currentLookYaw) > 0.002 || Math.abs(this.currentLookPitch) > 0.002) {
-      const clampedYaw = THREE.MathUtils.clamp(this.currentLookYaw, -0.95, 0.95);
-      const clampedPitch = THREE.MathUtils.clamp(this.currentLookPitch, -0.35, 0.35);
-      applyBoneEulerOffset(bones.neck, clampedPitch * 0.3, clampedYaw * 0.3, 0);
-      applyBoneEulerOffset(bones.head, clampedPitch * 0.7, clampedYaw * 0.7, 0);
+    if (bones.head && Math.abs(this.currentLookYaw) > 0.002) {
+      const safeYaw = THREE.MathUtils.clamp(this.currentLookYaw, -0.25, 0.25);
+      SCRATCH_QUAT.setFromAxisAngle(HEAD_UP_AXIS, safeYaw);
+      bones.head.quaternion.multiply(SCRATCH_QUAT);
     }
 
-    // 4. Smooth bodyPivot transforms
+    // 4. Smoothly apply whole-body root transforms (cleanly restores Y=0, Z=0 upon standing up!)
     const { bodyPivot } = this.rig;
     bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, bodyY, blend);
+    bodyPivot.position.z = THREE.MathUtils.lerp(bodyPivot.position.z, bodyZ, blend);
     bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, bodyRotX, blend);
     bodyPivot.rotation.y = THREE.MathUtils.lerp(bodyPivot.rotation.y, bodyRotY, blend);
     bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, bodyRotZ, blend);
@@ -1808,6 +1764,7 @@ export class CharacterAnimator {
   }
 
   public update(dt: number): void {
+    this.hasUpdatedOnce = true;
     const clampedDt = Math.min(Math.max(dt, 0), 0.1);
     this.time += clampedDt;
 

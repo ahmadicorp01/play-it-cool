@@ -200,6 +200,87 @@ function ensureCylindricalUVs(mesh: THREE.Mesh): void {
 }
 
 /**
+ * Computes silky-smooth vertex normals across co-located vertices WITHOUT modifying
+ * vertex indices, material groups, UVs, or SkinnedMesh skinIndex/skinWeight attributes.
+ * Preserves intentional sharp creases (> ~70°) while eliminating blocky low-poly facets
+ * on skin, head, arms, and shirts.
+ */
+function smoothSkinnedVertexNormals(mesh: THREE.Mesh): void {
+  const geo = mesh.geometry;
+  const posAttr = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!posAttr || posAttr.count === 0) return;
+
+  if (!geo.attributes.normal) {
+    geo.computeVertexNormals();
+  }
+  const normAttr = geo.attributes.normal as THREE.BufferAttribute | undefined;
+  if (!normAttr || normAttr.count !== posAttr.count) return;
+
+  const count = posAttr.count;
+  const buckets = new Map<string, number[]>();
+
+  // Group co-located vertices by quantized position
+  for (let i = 0; i < count; i++) {
+    const qx = Math.round(posAttr.getX(i) * 1000);
+    const qy = Math.round(posAttr.getY(i) * 1000);
+    const qz = Math.round(posAttr.getZ(i) * 1000);
+    const key = `${qx},${qy},${qz}`;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [i];
+      buckets.set(key, list);
+    } else {
+      list.push(i);
+    }
+  }
+
+  const outNormals = new Float32Array(count * 3);
+  const creaseCos = 0.35; // ~70° crease threshold
+
+  for (const indices of buckets.values()) {
+    const nLen = indices.length;
+    if (nLen === 1) {
+      const idx = indices[0];
+      outNormals[idx * 3] = normAttr.getX(idx);
+      outNormals[idx * 3 + 1] = normAttr.getY(idx);
+      outNormals[idx * 3 + 2] = normAttr.getZ(idx);
+      continue;
+    }
+
+    for (let a = 0; a < nLen; a++) {
+      const i = indices[a];
+      const nx = normAttr.getX(i);
+      const ny = normAttr.getY(i);
+      const nz = normAttr.getZ(i);
+
+      let sx = nx;
+      let sy = ny;
+      let sz = nz;
+
+      for (let b = 0; b < nLen; b++) {
+        if (a === b) continue;
+        const j = indices[b];
+        const jx = normAttr.getX(j);
+        const jy = normAttr.getY(j);
+        const jz = normAttr.getZ(j);
+        if (nx * jx + ny * jy + nz * jz > creaseCos) {
+          sx += jx;
+          sy += jy;
+          sz += jz;
+        }
+      }
+
+      const invLen = 1 / (Math.hypot(sx, sy, sz) || 1);
+      outNormals[i * 3] = sx * invLen;
+      outNormals[i * 3 + 1] = sy * invLen;
+      outNormals[i * 3 + 2] = sz * invLen;
+    }
+  }
+
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNormals, 3));
+}
+
+/**
  * Inspects Face material vertices (if present) to verify whether the FBX faces +Z or -Z.
  */
 function detectFacingFlipY(group: THREE.Group): number {
@@ -272,6 +353,7 @@ function prepareFbxTemplate(
     if ((obj as THREE.Mesh).isMesh) {
       const mesh = obj as THREE.Mesh;
       ensureCylindricalUVs(mesh);
+      smoothSkinnedVertexNormals(mesh);
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         if (m) materialNameSet.add(m.name || 'Unnamed');
@@ -485,19 +567,23 @@ function convertAndStyleMaterial(
   const stdMat = new THREE.MeshStandardMaterial({
     name: rawName,
     color: srcColor,
-    roughness: 0.72,
-    metalness: 0.05,
+    roughness: 0.82,
+    metalness: 0.0,
+    flatShading: false,
     emissive: new THREE.Color(0x000000),
     emissiveIntensity: 0,
   });
 
   // 1. SKIN: Automatically fix overly dark Quaternius skin (#030303 -> warm cozy Indonesian skin!)
+  // Soft cozy toy-like roughness + subtle warm bounce so low-poly facets look smooth like Fall Guys.
   if (lname.includes('skin') || lname.includes('head')) {
     if (getRelativeLuminance(srcColor) < 0.14) {
       stdMat.color.setHex(getSkinHexForOptions(modelId, options));
     }
-    stdMat.roughness = 0.70;
-    stdMat.metalness = 0.04;
+    stdMat.roughness = 0.82;
+    stdMat.metalness = 0.0;
+    stdMat.emissive.copy(stdMat.color);
+    stdMat.emissiveIntensity = 0.045;
     return stdMat;
   }
 
@@ -534,8 +620,8 @@ function convertAndStyleMaterial(
       stdMat.map = tex;
       const tintIdx = Math.floor(Math.abs(variant) / 3) % GUEST_EXTRA_SHIRT_TINTS.length;
       stdMat.color.setHex(options.role === 'player' ? 0xffffff : GUEST_EXTRA_SHIRT_TINTS[tintIdx]);
-      stdMat.roughness = 0.74;
-      stdMat.metalness = 0.04;
+      stdMat.roughness = 0.82;
+      stdMat.metalness = 0.0;
       stdMat.needsUpdate = true;
       return stdMat;
     }
@@ -560,16 +646,16 @@ function convertAndStyleMaterial(
           : ((variant % IBU_GUEST_KEBAYA_TINTS.length) + IBU_GUEST_KEBAYA_TINTS.length) %
             IBU_GUEST_KEBAYA_TINTS.length;
       stdMat.color.setHex(IBU_GUEST_KEBAYA_TINTS[tintIdx]);
-      stdMat.roughness = 0.74;
-      stdMat.metalness = 0.04;
+      stdMat.roughness = 0.82;
+      stdMat.metalness = 0.0;
       stdMat.needsUpdate = true;
       return stdMat;
     }
     if (lname.includes('pants') || lname.includes('skirt')) {
       stdMat.map = getIbuBatikSkirtTexture();
       stdMat.color.setHex(0xffffff);
-      stdMat.roughness = 0.74;
-      stdMat.metalness = 0.04;
+      stdMat.roughness = 0.82;
+      stdMat.metalness = 0.0;
       stdMat.needsUpdate = true;
       return stdMat;
     }

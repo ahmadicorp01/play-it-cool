@@ -757,6 +757,8 @@ export class KondanganGameScene {
     });
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
     window.addEventListener('keydown', this.handleLockpickKeyDown);
     document.addEventListener('fullscreenchange', this.handleFullscreenChange);
@@ -932,6 +934,8 @@ export class KondanganGameScene {
     }
     this.unsubI18n();
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
     window.removeEventListener('keydown', this.handleLockpickKeyDown);
     document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
@@ -5546,6 +5550,12 @@ export class KondanganGameScene {
 
   private readonly handleBeforeUnload = (): void => {
     void this.mpSync.disconnect();
+  };
+
+  private readonly handleOrientationResize = (): void => {
+    this.handleResize();
+    window.requestAnimationFrame(() => this.handleResize());
+    window.setTimeout(() => this.handleResize(), 180);
   };
 
   private readonly handleResize = (): void => {

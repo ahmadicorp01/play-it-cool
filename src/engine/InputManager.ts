@@ -33,10 +33,10 @@ const EMOTE_WHEEL_ITEMS: Array<{
   ox: number;
   oy: number;
 }> = [
-  { key: '1', id: 'nod', icon: 'emoteNod', label: 'Angguk', maxCd: 6, ox: -178, oy: -12 },
-  { key: '2', id: 'phone', icon: 'emotePhone', label: 'Telepon', maxCd: 15, ox: -156, oy: -82 },
-  { key: '3', id: 'pose', icon: 'emotePose', label: 'Pose', maxCd: 10, ox: -106, oy: -138 },
-  { key: '4', id: 'fan', icon: 'emoteFan', label: 'Kipas', maxCd: 10, ox: -40, oy: -174 },
+  { key: '1', id: 'nod', icon: 'emoteNod', label: 'Angguk', maxCd: 6, ox: -168, oy: -8 },
+  { key: '2', id: 'phone', icon: 'emotePhone', label: 'Telepon', maxCd: 15, ox: -148, oy: -72 },
+  { key: '3', id: 'pose', icon: 'emotePose', label: 'Pose', maxCd: 10, ox: -104, oy: -124 },
+  { key: '4', id: 'fan', icon: 'emoteFan', label: 'Kipas', maxCd: 10, ox: -44, oy: -162 },
 ];
 
 /**
@@ -64,10 +64,12 @@ export class InputManager {
   private joyRestCy = 0;
   private joyX = 0;
   private joyZ = 0;
-  private joySprinting = false;
+  private joyBaseRadius = 52;
   private joyMaxRadius = 46;
+  private recalcTimer: number | null = null;
 
   // Dedicated mobile Sprint thumb button (supports both hold & quick-tap toggle!)
+  private sprintPointerId: number | null = null;
   private sprintTouchHeld = false;
   private sprintToggled = false;
   private sprintDownTime = 0;
@@ -90,6 +92,7 @@ export class InputManager {
   private readonly lookOut: LookDelta = { deltaYaw: 0, deltaPitch: 0 };
 
   // Hold-interact state (for active eating with Piring Prasmanan)
+  private interactPointerId: number | null = null;
   private interactTouchHeld = false;
 
   // Dirty-checking caches for zero unnecessary DOM reflows
@@ -130,6 +133,8 @@ export class InputManager {
     window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('resize', this.handleViewportChange);
     window.addEventListener('orientationchange', this.handleViewportChange);
+    document.addEventListener('fullscreenchange', this.handleViewportChange);
+    window.visualViewport?.addEventListener('resize', this.handleViewportChange);
   }
 
   public setVisible(visible: boolean): void {
@@ -137,7 +142,7 @@ export class InputManager {
       this.rootEl.style.display = visible ? 'block' : 'none';
     }
     if (visible) {
-      this.recalcJoystickBounds();
+      this.scheduleRecalcJoystickBounds();
     } else {
       this.setEnabled(false);
     }
@@ -147,14 +152,15 @@ export class InputManager {
     if (this.enabled === next) return;
     this.enabled = next;
     if (!next) {
+      this.interactPointerId = null;
       this.interactTouchHeld = false;
+      this.sprintPointerId = null;
       this.sprintTouchHeld = false;
       this.sprintToggled = false;
       this.joyPointerId = null;
       this.lookPointerId = null;
       this.joyX = 0;
       this.joyZ = 0;
-      this.joySprinting = false;
       this.accumYaw = 0;
       this.accumPitch = 0;
       this.syncSprintVisual(false);
@@ -197,15 +203,14 @@ export class InputManager {
     }
 
     const jLen = Math.hypot(this.joyX, this.joyZ);
-    const useJoy = jLen > 0.08 && kLen < 0.01;
+    const useJoy = jLen > 0.04 && kLen < 0.01;
     this.moveOut.moveX = useJoy ? this.joyX : kx;
     this.moveOut.moveZ = useJoy ? this.joyZ : kz;
 
     const moving = kLen > 0.01 || useJoy;
     const keySprint =
       this.pressedKeys.has('ShiftLeft') || this.pressedKeys.has('ShiftRight');
-    const wantSprint =
-      keySprint || this.sprintTouchHeld || this.sprintToggled || (useJoy && this.joySprinting);
+    const wantSprint = keySprint || this.sprintTouchHeld || this.sprintToggled;
     this.moveOut.sprint = moving && wantSprint;
 
     this.syncSprintVisual(this.sprintTouchHeld || this.sprintToggled || (moving && keySprint));
@@ -319,18 +324,27 @@ export class InputManager {
   }
 
   private syncSprintVisual(active: boolean): void {
+    if (this.joyBaseEl) {
+      this.joyBaseEl.classList.toggle('sprinting', active && this.joyPointerId !== null);
+    }
     if (!this.sprintBtnEl || this.lastSprintBtnActive === active) return;
     this.lastSprintBtnActive = active;
     this.sprintBtnEl.classList.toggle('active', active);
   }
 
   public dispose(): void {
+    if (this.recalcTimer !== null) {
+      window.clearTimeout(this.recalcTimer);
+      this.recalcTimer = null;
+    }
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handlePointerLockMouseMove);
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('resize', this.handleViewportChange);
     window.removeEventListener('orientationchange', this.handleViewportChange);
+    document.removeEventListener('fullscreenchange', this.handleViewportChange);
+    window.visualViewport?.removeEventListener('resize', this.handleViewportChange);
     if (document.pointerLockElement === this.canvasEl) {
       document.exitPointerLock();
     }
@@ -366,11 +380,23 @@ export class InputManager {
   }
 
   private readonly handleViewportChange = (): void => {
-    this.recalcJoystickBounds();
+    this.scheduleRecalcJoystickBounds();
     if (this.portraitPromptEl && window.innerWidth > window.innerHeight) {
       this.portraitPromptEl.classList.remove('dismissed');
     }
   };
+
+  private scheduleRecalcJoystickBounds(): void {
+    this.recalcJoystickBounds();
+    window.requestAnimationFrame(() => this.recalcJoystickBounds());
+    if (this.recalcTimer !== null) {
+      window.clearTimeout(this.recalcTimer);
+    }
+    this.recalcTimer = window.setTimeout(() => {
+      this.recalcTimer = null;
+      this.recalcJoystickBounds();
+    }, 180);
+  }
 
   private recalcJoystickBounds(): void {
     if (!this.joyBaseEl) return;
@@ -380,7 +406,8 @@ export class InputManager {
     if (rect.width > 10) {
       this.joyRestCx = rect.left + rect.width * 0.5;
       this.joyRestCy = rect.top + rect.height * 0.5;
-      this.joyMaxRadius = Math.max(34, rect.width * 0.39);
+      this.joyBaseRadius = rect.width * 0.5;
+      this.joyMaxRadius = Math.max(36, rect.width * 0.42);
     }
     if (this.joyPointerId !== null) {
       this.joyBaseEl.style.transform = prevTransform;
@@ -390,6 +417,7 @@ export class InputManager {
   private mountTouchControls(): void {
     const root = document.createElement('div');
     root.className = 'touch-controls-layer';
+    root.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // Full-screen empty-area Touch-Drag / Mouse-Drag Look Pad
     const lookPad = document.createElement('div');
@@ -398,6 +426,7 @@ export class InputManager {
     lookPad.addEventListener('pointermove', this.handleLookMove);
     lookPad.addEventListener('pointerup', this.handleLookUp);
     lookPad.addEventListener('pointercancel', this.handleLookUp);
+    lookPad.addEventListener('lostpointercapture', this.handleLookUp);
     root.appendChild(lookPad);
     this.lookPadEl = lookPad;
 
@@ -422,6 +451,7 @@ export class InputManager {
     joyZone.addEventListener('pointermove', this.handleJoyMove);
     joyZone.addEventListener('pointerup', this.handleJoyUp);
     joyZone.addEventListener('pointercancel', this.handleJoyUp);
+    joyZone.addEventListener('lostpointercapture', this.handleJoyUp);
 
     // Bottom-Right Juicy Thumb Arc Action Cluster
     const actionCluster = document.createElement('div');
@@ -466,6 +496,7 @@ export class InputManager {
       e.preventDefault();
       e.stopPropagation();
       if (!this.enabled) return;
+      this.sprintPointerId = e.pointerId;
       this.sprintTouchHeld = true;
       this.sprintDownTime = performance.now();
       try {
@@ -474,20 +505,24 @@ export class InputManager {
         // Ignore if pointer capture is unavailable
       }
     });
-    sprintBtn.addEventListener('pointerup', (e) => {
+    const releaseSprint = (e: PointerEvent, allowToggle: boolean) => {
+      if (this.sprintPointerId !== null && e.pointerId !== this.sprintPointerId) return;
       e.preventDefault();
       e.stopPropagation();
       const heldMs = performance.now() - this.sprintDownTime;
+      this.sprintPointerId = null;
       this.sprintTouchHeld = false;
-      if (heldMs < 240) {
-        this.sprintToggled = !this.sprintToggled;
-      } else {
-        this.sprintToggled = false;
+      if (allowToggle) {
+        if (heldMs < 240) {
+          this.sprintToggled = !this.sprintToggled;
+        } else {
+          this.sprintToggled = false;
+        }
       }
-    });
-    sprintBtn.addEventListener('pointercancel', () => {
-      this.sprintTouchHeld = false;
-    });
+    };
+    sprintBtn.addEventListener('pointerup', (e) => releaseSprint(e, true));
+    sprintBtn.addEventListener('pointercancel', (e) => releaseSprint(e, false));
+    sprintBtn.addEventListener('lostpointercapture', (e) => releaseSprint(e, false));
     this.sprintBtnEl = sprintBtn;
     actionCluster.appendChild(sprintBtn);
 
@@ -521,6 +556,7 @@ export class InputManager {
       e.preventDefault();
       e.stopPropagation();
       if (!this.enabled) return;
+      this.interactPointerId = e.pointerId;
       this.interactTouchHeld = true;
       try {
         interactBtn.setPointerCapture(e.pointerId);
@@ -529,13 +565,15 @@ export class InputManager {
       }
       this.callbacks.onInteract();
     });
-    interactBtn.addEventListener('pointerup', (e) => {
+    const releaseInteract = (e: PointerEvent) => {
+      if (this.interactPointerId !== null && e.pointerId !== this.interactPointerId) return;
       e.stopPropagation();
+      this.interactPointerId = null;
       this.interactTouchHeld = false;
-    });
-    interactBtn.addEventListener('pointercancel', () => {
-      this.interactTouchHeld = false;
-    });
+    };
+    interactBtn.addEventListener('pointerup', releaseInteract);
+    interactBtn.addEventListener('pointercancel', releaseInteract);
+    interactBtn.addEventListener('lostpointercapture', releaseInteract);
 
     const iconSpan = interactBtn.querySelector('.interact-icon') as HTMLSpanElement;
     const labelSpan = interactBtn.querySelector('.interact-text') as HTMLSpanElement;
@@ -568,8 +606,9 @@ export class InputManager {
     e.preventDefault();
     e.stopPropagation();
     this.joyPointerId = e.pointerId;
+    const zoneEl = e.currentTarget as HTMLElement;
     try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      zoneEl.setPointerCapture(e.pointerId);
     } catch {
       // Ignore if pointer capture is unavailable
     }
@@ -578,12 +617,23 @@ export class InputManager {
       this.recalcJoystickBounds();
       const restCx = this.joyRestCx;
       const restCy = this.joyRestCy;
-      const maxShift = Math.max(24, this.joyMaxRadius * 1.15);
-      const shiftX = Math.max(-maxShift * 0.55, Math.min(maxShift, e.clientX - restCx));
-      const shiftY = Math.max(-maxShift, Math.min(maxShift * 0.55, e.clientY - restCy));
+      const baseR = Math.max(40, this.joyBaseRadius);
+      const zoneRect = zoneEl.getBoundingClientRect();
+
+      // Snap the floating joystick center cleanly onto the thumb (clamped within safe screen bounds)
+      const minCx = Math.max(baseR + 8, zoneRect.left + baseR * 0.65);
+      const maxCx = Math.min(window.innerWidth * 0.44, zoneRect.right - baseR * 0.35);
+      const minCy = Math.max(66 + baseR * 0.65, zoneRect.top + baseR * 0.65);
+      const maxCy = Math.min(window.innerHeight - (baseR + 8), zoneRect.bottom - baseR * 0.55);
+
+      const targetCx = Math.max(minCx, Math.min(Math.max(minCx, maxCx), e.clientX));
+      const targetCy = Math.max(minCy, Math.min(Math.max(minCy, maxCy), e.clientY));
+      const shiftX = targetCx - restCx;
+      const shiftY = targetCy - restCy;
+
       this.joyBaseEl.style.transform = `translate(${shiftX.toFixed(1)}px, ${shiftY.toFixed(1)}px)`;
-      this.joyOriginX = restCx + shiftX;
-      this.joyOriginY = restCy + shiftY;
+      this.joyOriginX = targetCx;
+      this.joyOriginY = targetCy;
       this.joyBaseEl.classList.add('active');
     } else {
       this.joyOriginX = e.clientX;
@@ -594,6 +644,7 @@ export class InputManager {
 
   private readonly handleJoyMove = (e: PointerEvent): void => {
     if (e.pointerId !== this.joyPointerId) return;
+    e.preventDefault();
     this.updateJoystickVector(e.clientX, e.clientY);
   };
 
@@ -602,7 +653,6 @@ export class InputManager {
     this.joyPointerId = null;
     this.joyX = 0;
     this.joyZ = 0;
-    this.joySprinting = false;
     this.resetJoystickVisual();
   };
 
@@ -621,18 +671,18 @@ export class InputManager {
     }
 
     const norm = clamped / this.joyMaxRadius;
-    if (norm < 0.12) {
+    const deadzone = 0.1;
+    if (norm < deadzone) {
       this.joyX = 0;
       this.joyZ = 0;
-      this.joySprinting = false;
     } else {
-      this.joyX = Math.cos(angle) * norm;
-      this.joyZ = Math.sin(angle) * norm;
-      this.joySprinting = norm > 0.92;
+      const scaled = Math.min(1, (norm - deadzone) / (1 - deadzone));
+      this.joyX = Math.cos(angle) * scaled;
+      this.joyZ = Math.sin(angle) * scaled;
     }
 
     if (this.joyBaseEl) {
-      this.joyBaseEl.classList.toggle('sprinting', this.joySprinting || this.sprintToggled);
+      this.joyBaseEl.classList.toggle('sprinting', this.sprintTouchHeld || this.sprintToggled);
     }
   }
 
@@ -640,6 +690,9 @@ export class InputManager {
     if (!this.enabled) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (this.lookPointerId !== null) return;
+    if (e.pointerType !== 'mouse') {
+      e.preventDefault();
+    }
 
     this.lookPointerId = e.pointerId;
     this.lookLastX = e.clientX;
@@ -650,13 +703,20 @@ export class InputManager {
     this.lookMoved = false;
 
     if (this.lookPadEl) {
-      this.lookPadEl.setPointerCapture(e.pointerId);
+      try {
+        this.lookPadEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
     }
   };
 
   private readonly handleLookMove = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerId !== this.lookPointerId) return;
     if (document.pointerLockElement === this.canvasEl) return;
+    if (e.pointerType !== 'mouse') {
+      e.preventDefault();
+    }
 
     const dx = e.clientX - this.lookLastX;
     const dy = e.clientY - this.lookLastY;
@@ -752,14 +812,15 @@ export class InputManager {
 
   private readonly handleWindowBlur = (): void => {
     this.pressedKeys.clear();
+    this.interactPointerId = null;
     this.interactTouchHeld = false;
+    this.sprintPointerId = null;
     this.sprintTouchHeld = false;
     this.sprintToggled = false;
     this.joyPointerId = null;
     this.lookPointerId = null;
     this.joyX = 0;
     this.joyZ = 0;
-    this.joySprinting = false;
     this.accumYaw = 0;
     this.accumPitch = 0;
     this.syncSprintVisual(false);

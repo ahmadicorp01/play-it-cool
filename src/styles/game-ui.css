@@ -289,13 +289,20 @@ canvas {
   background:
     linear-gradient(180deg, rgba(44, 21, 9, 0.42) 0%, rgba(44, 21, 9, 0) 28%, rgba(44, 21, 9, 0) 64%, rgba(44, 21, 9, 0.56) 100%);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.25s ease;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
 }
 
 .mainmenu-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.mainmenu-overlay:not(.open),
+.mainmenu-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .menu-corners-top {
@@ -447,14 +454,23 @@ canvas {
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
 }
 
 .game-modal-overlay.open,
 .htp-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.game-modal-overlay:not(.open),
+.game-modal-overlay:not(.open) *,
+.htp-overlay:not(.open),
+.htp-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .game-modal-card {
@@ -1079,38 +1095,40 @@ canvas {
 /* Bottom-Left Translucent Responsive Floating Virtual Joystick */
 .joy-zone {
   position: fixed;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  left: max(12px, env(safe-area-inset-left));
+  bottom: max(10px, env(safe-area-inset-bottom));
+  left: max(10px, env(safe-area-inset-left));
   z-index: 35;
-  width: clamp(148px, 34vmin, 210px);
-  height: clamp(148px, 34vmin, 210px);
+  width: clamp(190px, 34vw, 270px);
+  height: clamp(175px, 48dvh, 240px);
+  padding: 0 0 18px 22px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  justify-content: flex-end;
   pointer-events: auto;
   touch-action: none;
 }
 
 .joy-base {
-  width: clamp(96px, 24vmin, 136px);
-  height: clamp(96px, 24vmin, 136px);
+  width: clamp(104px, 26vmin, 132px);
+  height: clamp(104px, 26vmin, 132px);
   border-radius: 50%;
-  background: rgba(255, 248, 232, 0.36);
-  border: 3px solid rgba(255, 244, 214, 0.7);
+  background: rgba(255, 248, 232, 0.38);
+  border: 3px solid rgba(255, 244, 214, 0.78);
   box-shadow:
-    0 6px 20px rgba(34, 15, 4, 0.2),
+    0 6px 20px rgba(34, 15, 4, 0.22),
     inset 0 0 18px rgba(255, 255, 255, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.62;
+  opacity: 0.68;
   transition: opacity 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  will-change: transform;
 }
 
 .joy-base.active {
   opacity: 1;
-  background: rgba(255, 248, 232, 0.62);
+  background: rgba(255, 248, 232, 0.64);
   border-color: var(--espresso);
 }
 
@@ -1120,8 +1138,8 @@ canvas {
 }
 
 .joy-knob {
-  width: clamp(40px, 10vmin, 56px);
-  height: clamp(40px, 10vmin, 56px);
+  width: clamp(44px, 11vmin, 56px);
+  height: clamp(44px, 11vmin, 56px);
   border-radius: 50%;
   background: linear-gradient(180deg, var(--gold-top) 0%, var(--gold-bot) 100%);
   border: 3px solid var(--espresso);
@@ -1142,6 +1160,13 @@ canvas {
   border-radius: 999px;
   border: 2px solid rgba(255, 214, 90, 0.65);
   white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .joy-hint {
+    display: none;
+  }
 }
 
 /* Bottom-Right Thumb Arc Action Cluster */
@@ -1150,8 +1175,8 @@ canvas {
   bottom: max(20px, env(safe-area-inset-bottom));
   right: max(20px, env(safe-area-inset-right));
   z-index: 40;
-  width: clamp(68px, 17vmin, 92px);
-  height: clamp(68px, 17vmin, 92px);
+  width: clamp(72px, 18vmin, 92px);
+  height: clamp(72px, 18vmin, 92px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1162,11 +1187,11 @@ canvas {
 .interact-btn {
   position: relative;
   z-index: 40;
-  width: clamp(62px, 16vmin, 82px);
-  height: clamp(62px, 16vmin, 82px);
+  width: clamp(68px, 17.5vmin, 84px);
+  height: clamp(68px, 17.5vmin, 84px);
   border-radius: 50%;
   appearance: none;
-  background: linear-gradient(180deg, rgba(255, 251, 242, 0.85) 0%, rgba(242, 224, 190, 0.85) 100%);
+  background: linear-gradient(180deg, rgba(255, 251, 242, 0.9) 0%, rgba(242, 224, 190, 0.9) 100%);
   border: 3.5px solid var(--espresso);
   box-shadow:
     0 5px 0 var(--espresso),
@@ -1262,8 +1287,8 @@ canvas {
 .thumb-action-btn {
   position: absolute;
   z-index: 40;
-  width: clamp(48px, 12.5vmin, 60px);
-  height: clamp(48px, 12.5vmin, 60px);
+  width: clamp(50px, 13vmin, 60px);
+  height: clamp(50px, 13vmin, 60px);
   border-radius: 50%;
   appearance: none;
   border: 3px solid var(--espresso);
@@ -1286,8 +1311,8 @@ canvas {
 }
 
 .sprint-thumb-btn {
-  --tx: -102px;
-  --ty: 8px;
+  --tx: -96px;
+  --ty: 4px;
   transform: translate(var(--tx), var(--ty));
   background: linear-gradient(180deg, #ff994f 0%, #e85a2a 100%);
   box-shadow:
@@ -1305,8 +1330,8 @@ canvas {
 }
 
 .cam-thumb-btn {
-  --tx: -4px;
-  --ty: -104px;
+  --tx: -2px;
+  --ty: -98px;
   transform: translate(var(--tx), var(--ty));
   background: linear-gradient(180deg, var(--sky-top) 0%, var(--sky-bot) 100%);
   box-shadow:
@@ -1447,13 +1472,20 @@ canvas {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.16s ease;
+  transition: opacity 0.16s ease, visibility 0.16s ease;
 }
 
 .qte-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.qte-overlay:not(.open),
+.qte-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .qte-card {
@@ -1647,13 +1679,20 @@ canvas {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.25s ease;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
 }
 
 .endscreen-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.endscreen-overlay:not(.open),
+.endscreen-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .end-card {
@@ -1833,7 +1872,7 @@ canvas {
   .mission-widget {
     top: max(8px, env(safe-area-inset-top));
     left: max(10px, env(safe-area-inset-left));
-    max-width: 220px;
+    max-width: clamp(160px, 28vw, 220px);
   }
   .mission-priority-pill {
     padding: 5px 10px 5px 7px;
@@ -1854,7 +1893,7 @@ canvas {
     gap: 4px;
   }
   .suspicion-bar-shell {
-    width: 236px;
+    width: clamp(190px, 32vw, 236px);
     padding: 4px 11px 4px 6px;
   }
   .budi-mood-face {
@@ -1875,11 +1914,43 @@ canvas {
   .top-right-controls {
     top: max(8px, env(safe-area-inset-top));
     right: max(10px, env(safe-area-inset-right));
+    gap: 5px;
+  }
+  .top-right-controls .icon-round-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 16px;
+  }
+  .mp-left-action-stack {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(10px, env(safe-area-inset-left));
+    gap: 5px;
+  }
+  .mp-mimic-toggle-btn,
+  .mp-pocket-toggle-btn,
+  .mp-detective-btn {
+    padding: 5px 10px;
+    font-size: 11.5px;
+    border-radius: 12px;
+  }
+  .mp-hud-shell {
+    top: 6px;
+    gap: 4px;
+  }
+  .mp-hud-top-row {
+    padding: 4px 10px;
     gap: 6px;
   }
+  .mp-task-chip {
+    font-size: 12px;
+    padding: 4px 10px;
+  }
   .joy-zone {
-    bottom: max(8px, env(safe-area-inset-bottom));
-    left: max(8px, env(safe-area-inset-left));
+    bottom: max(6px, env(safe-area-inset-bottom));
+    left: max(6px, env(safe-area-inset-left));
+    width: clamp(175px, 34vw, 240px);
+    height: clamp(160px, 50dvh, 210px);
+    padding: 0 0 14px 18px;
   }
   .joy-hint {
     display: none;
@@ -1887,7 +1958,7 @@ canvas {
   .action-cluster {
     bottom: max(14px, env(safe-area-inset-bottom));
     right: max(16px, env(safe-area-inset-right));
-    transform: scale(0.88);
+    transform: scale(0.92);
     transform-origin: bottom right;
   }
   .game-toast {
@@ -1957,13 +2028,20 @@ canvas {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
 }
 
 .prologue-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.prologue-overlay:not(.open),
+.prologue-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .prologue-card {
@@ -2476,13 +2554,20 @@ canvas {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
 }
 
 .guestbook-overlay.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+}
+
+.guestbook-overlay:not(.open),
+.guestbook-overlay:not(.open) * {
+  pointer-events: none !important;
 }
 
 .guestbook-card {

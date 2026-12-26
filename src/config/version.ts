@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.5.2-beta';
+export const APP_VERSION = 'v1.5.3-beta';
 
 export interface ChangelogRelease {
   version: string;
@@ -12,6 +12,22 @@ export interface ChangelogRelease {
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: APP_VERSION,
+    date: 'Desember 2026',
+    titleId: 'Perbaikan Kontrol Mobile Landscape, Joystick & Overlay Menu',
+    titleEn: 'Mobile Landscape Controls, Floating Joystick & Hidden Overlay Fix',
+    itemsId: [
+      'Memperbaiki bug overlay Main Menu tersembunyi (z-index 50) yang masih menangkap sentuhan saat bermain di HP — tombol E / Interact, tombol Lari, joystick bawah-kiri, dan tombol Emote 1 tidak lagi terhalang atau salah membuka Lobby Mabar.',
+      'Overhaul Joystick Virtual Mobile: area sentuh kiri-bawah lebih lega & responsif, pusat joystick otomatis mengikuti posisi jempol tanpa lompat/drift, serta menghapus auto-sprint tak sengaja saat dorong penuh (lari kini murni lewat tombol LARI).',
+      'Menambah proteksi lostpointercapture & blokir contextmenu saat tahan tombol (Makan/Bungkus/Copet), tombol Interact lebih besar & nyaman di mode landscape, serta kalibrasi ulang otomatis saat rotasi layar.',
+    ],
+    itemsEn: [
+      'Fixed closed Main Menu & modal overlays still intercepting gameplay touches at z-index 50 — the E / Interact button, Sprint, bottom-left joystick, and Emote 1 no longer get blocked or accidentally open the Multiplayer Lobby.',
+      'Overhauled the mobile floating virtual joystick: wider bottom-left thumb zone, zero-jump thumb-snapping origin, smooth deadzone rescaling, and removed accidental auto-sprint at full tilt (Sprint is controlled cleanly by the LARI button).',
+      'Added lostpointercapture recovery, long-press contextmenu prevention, larger mobile Interact button, compact landscape HUD spacing, and automatic recalibration on screen rotation/visualViewport resize.',
+    ],
+  },
+  {
+    version: 'v1.5.2-beta',
     date: 'Desember 2026',
     titleId: 'Sepatu Karakter, Ibu-Ibu Kondangan Feminin & Mempelai Pria + Wanita',
     titleEn: 'Character Shoes, Feminine Ibu-Ibu Kondangan & Groom + Bride Pelaminan',

@@ -44,17 +44,29 @@ export class MainMenuOverlay {
   public show(): void {
     this.visible = true;
     this.render();
-    this.menuEl?.classList.add('open');
+    if (this.menuEl) {
+      this.menuEl.classList.add('open');
+      this.menuEl.removeAttribute('aria-hidden');
+      this.menuEl.inert = false;
+    }
   }
 
   public hide(): void {
     this.visible = false;
-    this.menuEl?.classList.remove('open');
-    this.htpEl?.classList.remove('open');
-    this.modesEl?.classList.remove('open');
-    this.settingsEl?.classList.remove('open');
-    this.endingsEl?.classList.remove('open');
-    this.changelogEl?.classList.remove('open');
+    const allOverlays = [
+      this.menuEl,
+      this.htpEl,
+      this.modesEl,
+      this.settingsEl,
+      this.endingsEl,
+      this.changelogEl,
+    ];
+    for (const el of allOverlays) {
+      if (!el) continue;
+      el.classList.remove('open');
+      el.setAttribute('aria-hidden', 'true');
+      el.inert = true;
+    }
   }
 
   public isVisible(): boolean {
@@ -64,7 +76,19 @@ export class MainMenuOverlay {
   public openHowToPlay(launchGameOnClose = false): void {
     this.startAfterHtp = launchGameOnClose;
     this.renderHowToPlay();
-    this.htpEl?.classList.add('open');
+    this.setModalOpen(this.htpEl, true);
+  }
+
+  private setModalOpen(el: HTMLDivElement | null, open: boolean): void {
+    if (!el) return;
+    el.classList.toggle('open', open);
+    if (open) {
+      el.removeAttribute('aria-hidden');
+      el.inert = false;
+    } else {
+      el.setAttribute('aria-hidden', 'true');
+      el.inert = true;
+    }
   }
 
   public dispose(): void {
@@ -91,26 +115,36 @@ export class MainMenuOverlay {
 
     const htp = document.createElement('div');
     htp.className = 'htp-overlay';
+    htp.setAttribute('aria-hidden', 'true');
+    htp.inert = true;
     document.body.appendChild(htp);
     this.htpEl = htp;
 
     const modes = document.createElement('div');
     modes.className = 'game-modal-overlay';
+    modes.setAttribute('aria-hidden', 'true');
+    modes.inert = true;
     document.body.appendChild(modes);
     this.modesEl = modes;
 
     const settings = document.createElement('div');
     settings.className = 'game-modal-overlay';
+    settings.setAttribute('aria-hidden', 'true');
+    settings.inert = true;
     document.body.appendChild(settings);
     this.settingsEl = settings;
 
     const endings = document.createElement('div');
     endings.className = 'game-modal-overlay';
+    endings.setAttribute('aria-hidden', 'true');
+    endings.inert = true;
     document.body.appendChild(endings);
     this.endingsEl = endings;
 
     const changelog = document.createElement('div');
     changelog.className = 'game-modal-overlay';
+    changelog.setAttribute('aria-hidden', 'true');
+    changelog.inert = true;
     document.body.appendChild(changelog);
     this.changelogEl = changelog;
   }
@@ -177,41 +211,48 @@ export class MainMenuOverlay {
     `;
 
     this.menuEl.querySelector('[data-act="fullscreen"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.toggleFullscreen();
     });
 
     this.menuEl.querySelector('[data-act="changelog"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.openChangelogModal();
     });
 
     this.menuEl.querySelector('[data-act="modes"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.openModeSelector();
     });
 
     this.menuEl.querySelector('[data-act="mute"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.toggleMute();
       this.render();
     });
 
     this.menuEl.querySelector('[data-act="htp"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.openHowToPlay(false);
     });
 
     this.menuEl.querySelector('[data-act="settings"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.openSettingsModal();
     });
 
     this.menuEl.querySelector('[data-act="play"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.hide();
@@ -219,6 +260,7 @@ export class MainMenuOverlay {
     });
 
     this.menuEl.querySelector('[data-act="mabar"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.hide();
@@ -226,6 +268,7 @@ export class MainMenuOverlay {
     });
 
     this.menuEl.querySelector('[data-act="endings"]')?.addEventListener('click', () => {
+      if (!this.visible) return;
       this.sound.unlock();
       this.sound.playUiClick();
       this.openEndingsGallery();
@@ -265,7 +308,7 @@ export class MainMenuOverlay {
 
   private openChangelogModal(): void {
     this.renderChangelogModal();
-    this.changelogEl?.classList.add('open');
+    this.setModalOpen(this.changelogEl, true);
   }
 
   private renderChangelogModal(): void {
@@ -301,13 +344,13 @@ export class MainMenuOverlay {
 
     this.changelogEl.querySelector('[data-act="close-changelog"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
-      this.changelogEl?.classList.remove('open');
+      this.setModalOpen(this.changelogEl, false);
     });
   }
 
   private openEndingsGallery(): void {
     this.renderEndingsGallery();
-    this.endingsEl?.classList.add('open');
+    this.setModalOpen(this.endingsEl, true);
   }
 
   private renderEndingsGallery(): void {
@@ -347,13 +390,13 @@ export class MainMenuOverlay {
 
     this.endingsEl.querySelector('[data-act="close-endings"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
-      this.endingsEl?.classList.remove('open');
+      this.setModalOpen(this.endingsEl, false);
     });
   }
 
   private openModeSelector(): void {
     this.renderModeSelector();
-    this.modesEl?.classList.add('open');
+    this.setModalOpen(this.modesEl, true);
   }
 
   private renderModeSelector(): void {
@@ -407,12 +450,12 @@ export class MainMenuOverlay {
 
     this.modesEl.querySelector('[data-act="close-modes"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
-      this.modesEl?.classList.remove('open');
+      this.setModalOpen(this.modesEl, false);
     });
 
     this.modesEl.querySelector('[data-act="play-map1"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
-      this.modesEl?.classList.remove('open');
+      this.setModalOpen(this.modesEl, false);
       this.hide();
       this.callbacks.onStartKondangan();
     });
@@ -420,7 +463,7 @@ export class MainMenuOverlay {
 
   private openSettingsModal(): void {
     this.renderSettingsModal();
-    this.settingsEl?.classList.add('open');
+    this.setModalOpen(this.settingsEl, true);
   }
 
   private renderSettingsModal(): void {
@@ -473,7 +516,7 @@ export class MainMenuOverlay {
 
     this.settingsEl.querySelector('[data-act="close-settings"]')?.addEventListener('click', () => {
       this.sound.playUiClick();
-      this.settingsEl?.classList.remove('open');
+      this.setModalOpen(this.settingsEl, false);
     });
 
     this.settingsEl.querySelector('[data-act="set-lang"]')?.addEventListener('click', () => {
@@ -529,7 +572,7 @@ export class MainMenuOverlay {
     const closeModal = (startGame: boolean) => {
       this.sound.playUiClick();
       i18nStore.markHowToPlaySeen();
-      this.htpEl?.classList.remove('open');
+      this.setModalOpen(this.htpEl, false);
       if (startGame) {
         this.hide();
         this.callbacks.onStartKondangan();
